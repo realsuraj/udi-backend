@@ -75,7 +75,7 @@ class FieldTrackerController {
         "stores",db.queryForList("SELECT name,city FROM tnv_trackers.stores ORDER BY lower(name),lower(city)"));
   }
 
-  record Master(String type, String name, String city) {}
+  record Master(String type, String name, String city, String previousName) {}
 
   @GetMapping("/masters")
   Map<String,Object> listMasters(HttpServletRequest request,@PathVariable String tracker) {
@@ -112,6 +112,28 @@ class FieldTrackerController {
     return masters();
   }
 
+  @PutMapping(value="/masters",consumes=MediaType.APPLICATION_JSON_VALUE)
+  @Transactional
+  Map<String,Object> editMaster(HttpServletRequest request,@PathVariable String tracker,@RequestBody Master input) {
+    requireOwner(request,tracker);
+    if (!"visibility".equals(tracker) || !"brand".equals(Objects.toString(input.type(),"")))
+      throw invalid("Only Store Visibility brands can be edited.");
+    db.queryForObject("SELECT last_number FROM tnv_trackers.counters WHERE tracker='visibility' FOR UPDATE",Integer.class);
+    var previousName=field(input.previousName(),120,"brand");
+    var name=field(input.name(),120,"brand");
+    var existing=db.query("SELECT name FROM tnv_trackers.brands WHERE lower(name)=lower(?) FOR UPDATE",
+        (rs,row)->rs.getString(1),previousName);
+    if (existing.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Brand no longer exists. Refresh the list.");
+    var current=existing.get(0);
+    if (name.equals(current)) return masters();
+    Integer duplicate=db.queryForObject("SELECT COUNT(*) FROM tnv_trackers.brands WHERE lower(name)=lower(?) AND name<>?",
+        Integer.class,name,current);
+    if (duplicate!=null && duplicate>0)
+      throw new ResponseStatusException(HttpStatus.CONFLICT,"A brand with this name already exists.");
+    db.update("UPDATE tnv_trackers.brands SET name=? WHERE name=?",name,current);
+    return masters();
+  }
+
   @DeleteMapping("/masters")
   @Transactional
   Map<String,Object> deleteMaster(HttpServletRequest request,@PathVariable String tracker,@RequestBody Master input) {
@@ -133,7 +155,7 @@ class FieldTrackerController {
   private Principal requireOwner(HttpServletRequest request,String tracker) {
     var actor=authorize(request,tracker);
     if (!"SUPER_ADMIN".equals(actor.role()))
-      throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Only super admins can delete records.");
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Only super admins can edit or delete master entries.");
     return actor;
   }
 

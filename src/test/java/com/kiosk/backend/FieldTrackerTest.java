@@ -38,6 +38,7 @@ class FieldTrackerTest {
         new ClassPathResource("db/migration/V61__field_business_zones.sql")).execute(source);
     var db = new JdbcTemplate(source);
     db.execute("ALTER SCHEMA field_ops RENAME TO tnv_trackers");
+    new ResourceDatabasePopulator(new ClassPathResource("db/migration/V67__cascade_brand_master_renames.sql")).execute(source);
     prepare(db);
   }
 
@@ -240,5 +241,33 @@ class FieldTrackerTest {
       .andExpect(status().isBadRequest());
     mvc.perform(get(url).param("year","2027").header("Authorization",admin)).andExpect(status().isOk())
       .andExpect(jsonPath("$.rows[2].city").value("Mumbai, Maharashtra"));
+  }
+
+  @Test void superAdminCanRenameBrandAndKeepExistingDisplaysLinked() throws Exception {
+    String url=path+"visibility";
+    mvc.perform(post(url+"/masters").contentType("application/json")
+      .content("{\"type\":\"brand\",\"name\":\"Old Brand\"}").header("Authorization",admin))
+      .andExpect(status().isOk());
+    mvc.perform(post(url+"/masters").contentType("application/json")
+      .content("{\"type\":\"store\",\"name\":\"Rename Test Store\",\"city\":\"Delhi, Delhi\"}").header("Authorization",admin))
+      .andExpect(status().isOk());
+    String row="""
+        {"asmId":"one","city":"Delhi, Delhi","start":"2026-12-01","end":"2026-12-02","brand":"Old Brand",
+        "store":"Rename Test Store","displayType":"FSU","status":"Planned"}
+        """;
+    mvc.perform(multipart(url).file(data(row)).header("Authorization",admin)).andExpect(status().isOk());
+    mvc.perform(post(url+"/masters").contentType("application/json")
+      .content("{\"type\":\"brand\",\"name\":\"Existing Brand\"}").header("Authorization",admin))
+      .andExpect(status().isOk());
+    String rename="{\"type\":\"brand\",\"previousName\":\"Old Brand\",\"name\":\"New Brand\"}";
+    mvc.perform(put(url+"/masters").contentType("application/json").content(rename).header("Authorization",admin))
+      .andExpect(status().isForbidden());
+    mvc.perform(put(url+"/masters").contentType("application/json")
+      .content(rename.replace("New Brand","Existing Brand")).header("Authorization",owner))
+      .andExpect(status().isConflict());
+    mvc.perform(put(url+"/masters").contentType("application/json").content(rename).header("Authorization",owner))
+      .andExpect(status().isOk()).andExpect(jsonPath("$.brands[1]").value("New Brand"));
+    mvc.perform(get(url).param("year","2026").header("Authorization",owner))
+      .andExpect(status().isOk()).andExpect(jsonPath("$.rows[0].brand").value("New Brand"));
   }
 }
