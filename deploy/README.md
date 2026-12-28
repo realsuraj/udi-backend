@@ -1,6 +1,6 @@
 # Backend releases for backenduidadmin.udiservice.com
 
-The workflow belongs to `realsuraj/promoter_backend`. Open a feature or fix branch from `main` and merge through a pull request after **Backend CI and deployment / check** passes. To deploy, run the workflow from `main` or set the repository variable `UDI_AUTO_DEPLOY=true` to deploy after a successful merge. Production deployment uses the exact GHCR image digest reported by the publish job.
+The workflow belongs to `realsuraj/udi-backend`. Open a feature or fix branch from `main` and merge through a pull request after **Backend CI and deployment / check** passes. To deploy, run the workflow from `main` or set the repository variable `UDI_AUTO_DEPLOY=true` to deploy after a successful merge. Production deployment uses the exact `ghcr.io/realsuraj/udi-backend` image digest reported by the publish job.
 
 ## Configure the backend repository and server
 
