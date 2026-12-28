@@ -57,7 +57,9 @@ final class PostgresBackup {
     schemas.add(primary);
     try (var statement = connection.createStatement();
          var rows = statement.executeQuery("""
-             SELECT nspname FROM pg_namespace WHERE nspname IN ('operations', 'finance', 'field_ops') ORDER BY nspname
+             SELECT nspname FROM pg_namespace
+             WHERE nspname IN ('pick_and_mix', 'tnv_trackers', 'finance', 'operations', 'field_ops')
+             ORDER BY nspname
              """)) {
       while (rows.next()) schemas.add(rows.getString(1));
     }

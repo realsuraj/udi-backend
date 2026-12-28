@@ -41,18 +41,13 @@ backup() (
   partial=$(mktemp "$backup_dir/.udi-XXXXXX") || exit 1
   trap 'rm -f -- "$partial"' EXIT
   set -- --schema=udi_management
-  finance_exists=$(psql -X --no-password -At -v ON_ERROR_STOP=1 -c "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'finance')") || exit 1
-  if [ "$finance_exists" = t ]; then
-    set -- "$@" --schema=finance
-  fi
-  field_exists=$(psql -X --no-password -At -v ON_ERROR_STOP=1 -c "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'field_ops')") || exit 1
-  if [ "$field_exists" = t ]; then
-    set -- "$@" --schema=field_ops
-  fi
-  operations_exists=$(psql -X --no-password -At -v ON_ERROR_STOP=1 -c "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'operations')") || exit 1
-  if [ "$operations_exists" = t ]; then
-    set -- "$@" --schema=operations
-  fi
+  # Release backups run before Flyway, so include either generation of workspace schemas.
+  for schema in finance pick_and_mix tnv_trackers operations field_ops; do
+    exists=$(psql -X --no-password -At -v ON_ERROR_STOP=1 -c "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = '$schema')") || exit 1
+    if [ "$exists" = t ]; then
+      set -- "$@" --schema="$schema"
+    fi
+  done
   pg_dump "$@" --strict-names --format=custom --no-password --lock-wait-timeout=30s --file="$partial" || exit 1
   pg_restore --exit-on-error --file=- "$partial" > /dev/null || exit 1
   # Reserve a slot only after the new dump has passed validation.

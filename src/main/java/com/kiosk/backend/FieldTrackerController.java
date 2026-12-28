@@ -29,7 +29,7 @@ class FieldTrackerController {
   record Activity(Integer serial, Integer revision, String asmId, String asmName, String city,
                   LocalDate start, LocalDate end, String status, String purpose, String brand,
                   String store, String displayType, String location, String allocatedBy, boolean removePhoto,
-                  boolean createOutlet, String channel, String zone) {}
+                  boolean createOutlet, String channel, String zone, boolean zoneLinkedCity) {}
 
   private Principal authorize(HttpServletRequest request, String tracker) {
     if (!(request.getAttribute("principal") instanceof Principal actor)
@@ -50,22 +50,30 @@ class FieldTrackerController {
                a.city,a.zone,a.channel,a.start_date AS "start",a.end_date AS "end",a.status,a.purpose,a.brand,
                a.store_name AS store,a.display_type AS "displayType",a.outlet_location AS location,
                a.allocated_by_name AS "allocatedBy",a.photo IS NOT NULL AS "hasPhoto"
-        FROM field_ops.activities a LEFT JOIN app_users u ON u.id=a.asm_id
+        FROM tnv_trackers.activities a LEFT JOIN app_users u ON u.id=a.asm_id
         WHERE a.tracker=? AND a.deleted_at IS NULL AND a.start_date<=? AND a.end_date>=? AND (? OR a.asm_id=? OR a.store_manager_id=?)
         ORDER BY a.start_date,a.serial_no
         """,tracker,LocalDate.of(year,12,31),LocalDate.of(year,1,1),allEmployees,actor.id(),actor.id());
     var people = db.queryForList("""
         SELECT id,display_name AS name,login FROM app_users WHERE role='ASM' AND (? OR id=?) ORDER BY display_name,id
         """,allEmployees,actor.id());
-    return Map.of("rows",rows,"people",people,"masters",tracker.equals("visibility") ? masters() : Map.of());
+    return Map.of("rows",rows,"people",people,"zoneStates",BusinessZones.STATES,"masters",tracker.equals("visibility") ? masters() : Map.of());
   }
 
   private Map<String,Object> masters() {
-    return Map.of("brands",db.queryForList("SELECT name FROM field_ops.brands ORDER BY lower(name),name",String.class),
-        "stores",db.queryForList("SELECT name,city FROM field_ops.stores ORDER BY lower(name),lower(city)"));
+    return Map.of("brands",db.queryForList("SELECT name FROM tnv_trackers.brands ORDER BY lower(name),name",String.class),
+        "stores",db.queryForList("SELECT name,city FROM tnv_trackers.stores ORDER BY lower(name),lower(city)"));
   }
 
   record Master(String type, String name, String city) {}
+
+  @GetMapping("/masters")
+  Map<String,Object> listMasters(HttpServletRequest request,@PathVariable String tracker) {
+    var actor = authorize(request,tracker);
+    if (!AccessRoles.canManageField(actor.role()) || !"visibility".equals(tracker))
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Administrator access required.");
+    return masters();
+  }
 
   @PostMapping(value="/masters",consumes=MediaType.APPLICATION_JSON_VALUE)
   @Transactional
@@ -74,20 +82,20 @@ class FieldTrackerController {
     if (!AccessRoles.canManageField(actor.role()) || !"visibility".equals(tracker))
       throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Administrator access required.");
     // Serialize new names, including concurrent requests with different capitalization.
-    db.queryForObject("SELECT last_number FROM field_ops.counters WHERE tracker='visibility' FOR UPDATE",Integer.class);
+    db.queryForObject("SELECT last_number FROM tnv_trackers.counters WHERE tracker='visibility' FOR UPDATE",Integer.class);
     int added;
     if ("brand".equals(input.type())) {
       var name = field(input.name(),120,"brand");
       added = db.update("""
-          INSERT INTO field_ops.brands(name) SELECT ? WHERE NOT EXISTS
-          (SELECT 1 FROM field_ops.brands WHERE lower(name)=lower(?))
+          INSERT INTO tnv_trackers.brands(name) SELECT ? WHERE NOT EXISTS
+          (SELECT 1 FROM tnv_trackers.brands WHERE lower(name)=lower(?))
           """,name,name);
     } else if ("store".equals(input.type())) {
       var name = field(input.name(),160,"store");
       var city = IndiaCityCatalog.require(input.city());
       added = db.update("""
-          INSERT INTO field_ops.stores(name,city) SELECT ?,? WHERE NOT EXISTS
-          (SELECT 1 FROM field_ops.stores WHERE lower(name)=lower(?) AND lower(city)=lower(?))
+          INSERT INTO tnv_trackers.stores(name,city) SELECT ?,? WHERE NOT EXISTS
+          (SELECT 1 FROM tnv_trackers.stores WHERE lower(name)=lower(?) AND lower(city)=lower(?))
           """,name,city,name,city);
     } else throw invalid("Choose brand or store.");
     if (added==0) throw new ResponseStatusException(HttpStatus.CONFLICT,"This entry already exists. Refresh the list.");
@@ -101,8 +109,8 @@ class FieldTrackerController {
     if (!"visibility".equals(tracker)) throw invalid("Choose Store Visibility.");
     try {
       int deleted = switch (Objects.toString(input.type(),"")) {
-        case "brand" -> db.update("DELETE FROM field_ops.brands WHERE name=?",input.name());
-        case "store" -> db.update("DELETE FROM field_ops.stores WHERE name=? AND city=?",input.name(),input.city());
+        case "brand" -> db.update("DELETE FROM tnv_trackers.brands WHERE name=?",input.name());
+        case "store" -> db.update("DELETE FROM tnv_trackers.stores WHERE name=? AND city=?",input.name(),input.city());
         default -> throw invalid("Choose brand or store.");
       };
       if (deleted==0) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Entry already removed.");
@@ -125,7 +133,7 @@ class FieldTrackerController {
                               @RequestParam int revision) {
     var actor=requireOwner(request,tracker);
     int changed=db.update("""
-        UPDATE field_ops.activities SET deleted_at=CURRENT_TIMESTAMP,deleted_by=?,revision=revision+1
+        UPDATE tnv_trackers.activities SET deleted_at=CURRENT_TIMESTAMP,deleted_by=?,revision=revision+1
         WHERE tracker=? AND serial_no=? AND revision=? AND deleted_at IS NULL
         """,actor.id(),tracker,serial,revision);
     if (changed!=1) throw new ResponseStatusException(HttpStatus.CONFLICT,"Activity changed or already removed. Refresh and try again.");
@@ -136,7 +144,7 @@ class FieldTrackerController {
   ResponseEntity<byte[]> photo(HttpServletRequest request, @PathVariable String tracker,@PathVariable int serial) {
     var actor = authorize(request,tracker);
     var results = db.queryForList("""
-        SELECT photo FROM field_ops.activities WHERE tracker=? AND serial_no=?
+        SELECT photo FROM tnv_trackers.activities WHERE tracker=? AND serial_no=?
           AND deleted_at IS NULL AND photo IS NOT NULL AND (? OR asm_id=? OR store_manager_id=?)
         """,byte[].class,tracker,serial,AccessRoles.canManageField(actor.role()),actor.id(),actor.id());
     if (results.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Photo unavailable.");
@@ -170,6 +178,7 @@ class FieldTrackerController {
     }
     var city = field(input.city(),120,"city");
     var zone = BusinessZones.optional(input.zone());
+    if (input.zoneLinkedCity()) city = field(IndiaCityCatalog.resolveZoneCity(city,zone),120,"city");
     var channel = travel ? null : choice(input.channel(), CHANNELS, "sales channel");
     var purpose = travel ? field(input.purpose(),500,"purpose") : null;
     var brand = travel ? null : field(input.brand(),120,"brand");
@@ -179,21 +188,20 @@ class FieldTrackerController {
     var location = travel || input.location()==null ? null : field(input.location(),240,"outlet location");
     var allocatedBy = travel || input.allocatedBy()==null ? null : field(input.allocatedBy(),160,"allocating user name");
     if (!travel) {
-      if (db.queryForObject("SELECT COUNT(*) FROM field_ops.brands WHERE name=?",Integer.class,brand)==0)
+      if (db.queryForObject("SELECT COUNT(*) FROM tnv_trackers.brands WHERE name=?",Integer.class,brand)==0)
         throw invalid("Choose a brand from the master list.");
       if (input.createOutlet()) {
         // A typed outlet is registered in the same transaction as the authorized display save.
-        db.queryForObject("SELECT last_number FROM field_ops.counters WHERE tracker='visibility' FOR UPDATE",Integer.class);
-        var matches=db.queryForList("SELECT name,city FROM field_ops.stores WHERE lower(name)=lower(?) AND lower(city)=lower(?) ORDER BY name,city",store,city);
+        db.queryForObject("SELECT last_number FROM tnv_trackers.counters WHERE tracker='visibility' FOR UPDATE",Integer.class);
+        var matches=db.queryForList("SELECT name,city FROM tnv_trackers.stores WHERE lower(name)=lower(?) AND lower(city)=lower(?) ORDER BY name,city",store,city);
         if (matches.isEmpty()) {
-          city = IndiaCityCatalog.require(city);
-          db.update("INSERT INTO field_ops.stores(name,city) VALUES(?,?)",store,city);
+          db.update("INSERT INTO tnv_trackers.stores(name,city) VALUES(?,?)",store,city);
         }
         else {
           store=(String)matches.get(0).get("name");
           city=(String)matches.get(0).get("city");
         }
-      } else if (db.queryForObject("SELECT COUNT(*) FROM field_ops.stores WHERE name=? AND city=?",Integer.class,store,city)==0) {
+      } else if (db.queryForObject("SELECT COUNT(*) FROM tnv_trackers.stores WHERE name=? AND city=?",Integer.class,store,city)==0) {
         throw invalid("Choose a store and its city from the master list.");
       }
     }
@@ -209,10 +217,10 @@ class FieldTrackerController {
     }
     var serial = input.serial();
     if (serial == null) {
-      db.update("UPDATE field_ops.counters SET last_number=last_number+1 WHERE tracker=?",tracker);
-      serial = db.queryForObject("SELECT last_number FROM field_ops.counters WHERE tracker=?",Integer.class,tracker);
+      db.update("UPDATE tnv_trackers.counters SET last_number=last_number+1 WHERE tracker=?",tracker);
+      serial = db.queryForObject("SELECT last_number FROM tnv_trackers.counters WHERE tracker=?",Integer.class,tracker);
       db.update("""
-          INSERT INTO field_ops.activities(tracker,serial_no,asm_id,asm_name,city,start_date,end_date,status,
+          INSERT INTO tnv_trackers.activities(tracker,serial_no,asm_id,asm_name,city,start_date,end_date,status,
             purpose,brand,store_name,display_type,outlet_location,allocated_by_name,photo,updated_by,store_manager_id,channel,zone)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
           """,tracker,serial,asmId,name,city,input.start(),input.end(),input.status(),purpose,brand,store,display,location,
@@ -220,7 +228,7 @@ class FieldTrackerController {
           AccessRoles.BRAND_MANAGER.equals(actor.role()) ? actor.id() : null,channel,zone);
     } else {
       int changed = db.update("""
-          UPDATE field_ops.activities SET asm_id=?,asm_name=?,city=?,start_date=?,end_date=?,status=?,purpose=?,
+          UPDATE tnv_trackers.activities SET asm_id=?,asm_name=?,city=?,start_date=?,end_date=?,status=?,purpose=?,
             brand=?,store_name=?,display_type=?,outlet_location=COALESCE(?,outlet_location),
             allocated_by_name=COALESCE(?,allocated_by_name),photo=CASE WHEN ? THEN ? ELSE photo END,
             updated_by=?,updated_at=CURRENT_TIMESTAMP,revision=revision+1,

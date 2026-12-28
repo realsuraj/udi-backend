@@ -152,7 +152,11 @@ final class NativeDatabaseBackup {
     if (!match.matches()) throw new IOException("Unexpected database relation.");
     var relation = relation(match.group(1), match.group(2));
     if (relation.schema().equals(targetSchema)) return new Relation(sourceSchema, relation.name());
-    // V42 moved existing operations tables and their owned sequences out of the primary schema.
+    // V65 renamed both workspaces. V42 moved operations out of the primary schema.
+    if (relation.schema().equals("pick_and_mix") && !sourceTables.containsKey(relation)
+        && !sourceSequences.containsKey(relation)) relation = new Relation("operations", relation.name());
+    if (relation.schema().equals("tnv_trackers") && !sourceTables.containsKey(relation)
+        && !sourceSequences.containsKey(relation)) return new Relation("field_ops", relation.name());
     if (relation.schema().equals("operations") && !sourceTables.containsKey(relation)
         && !sourceSequences.containsKey(relation)) return new Relation(sourceSchema, relation.name());
     return relation;

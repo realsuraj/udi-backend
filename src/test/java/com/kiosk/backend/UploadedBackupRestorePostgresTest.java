@@ -41,6 +41,8 @@ class UploadedBackupRestorePostgresTest {
       var sourceDb = new JdbcTemplate(source);
       var targetDb = new JdbcTemplate(target);
       seed(sourceDb, "native-owner", "native-kiosk", 42);
+      String trackerSchema = version.equals("latest") ? "tnv_trackers" : "field_ops";
+      sourceDb.update("UPDATE " + trackerSchema + ".counters SET last_number=7 WHERE tracker='visibility'");
       seed(targetDb, "old-owner", "old-kiosk", 7);
       String cartons = version.equals("latest") ? "cartons" : "boxes";
       String unitsPerCarton = version.equals("latest") ? "units_per_carton" : "units_per_box";
@@ -98,6 +100,7 @@ class UploadedBackupRestorePostgresTest {
       var result = transaction.execute(status -> restore(service, actor, file));
       assertNotNull(result);
       assertEquals("native-owner", result.restoredAdmin());
+      assertEquals(7, targetDb.queryForObject("SELECT last_number FROM tnv_trackers.counters WHERE tracker='visibility'", Integer.class));
       assertEquals(430, targetDb.queryForObject("SELECT units_per_carton FROM products WHERE id='product'", Integer.class));
       assertEquals(280, targetDb.queryForObject("SELECT cartons FROM back_office_location_stock WHERE location_id='native-kiosk'", Integer.class));
       assertEquals(4, targetDb.queryForObject("SELECT pcs FROM back_office_location_stock WHERE location_id='native-kiosk'", Integer.class));
@@ -126,11 +129,11 @@ class UploadedBackupRestorePostgresTest {
       var targetDb = new JdbcTemplate(target);
       seed(sourceDb,"backup-owner","backup-kiosk",90);
       seed(targetDb,"local-owner","local-kiosk",15);
-      sourceDb.update("UPDATE field_ops.counters SET last_number=7 WHERE tracker='visibility'");
-      sourceDb.update("INSERT INTO field_ops.brands(name) VALUES('Test')");
-      sourceDb.update("INSERT INTO field_ops.stores(name,city) VALUES('Market','Pune')");
+      sourceDb.update("UPDATE tnv_trackers.counters SET last_number=7 WHERE tracker='visibility'");
+      sourceDb.update("INSERT INTO tnv_trackers.brands(name) VALUES('Test')");
+      sourceDb.update("INSERT INTO tnv_trackers.stores(name,city) VALUES('Market','Pune')");
       sourceDb.update("""
-          INSERT INTO field_ops.activities(tracker,serial_no,asm_name,city,start_date,end_date,status,brand,store_name,display_type,photo,updated_by)
+          INSERT INTO tnv_trackers.activities(tracker,serial_no,asm_name,city,start_date,end_date,status,brand,store_name,display_type,photo,updated_by)
           VALUES ('visibility',7,'Test ASM','Pune','2026-01-01','2026-01-12','Live','Test','Market','Window',?,'backup-owner')
           """,new byte[]{1,2,3});
       String financeBrand = "Saved\tfinance\nrow\\.";
@@ -148,7 +151,7 @@ class UploadedBackupRestorePostgresTest {
         new BackupArchive().write(archive, connection);
       }
       String dump = onlySql(archive);
-      assertTrue(dump.contains("COPY \"operations\".\"promoter_photos\""));
+      assertTrue(dump.contains("COPY \"pick_and_mix\".\"promoter_photos\""));
       String withoutAdmin = dump.replaceFirst("(?m)^backup-owner\\tADMIN\\t1\\t[^\\n]*\\n", "");
       assertNotEquals(dump, withoutAdmin);
       var actor = new Principal("local-owner","local-owner","SUPER_ADMIN","Local Owner",null);
@@ -172,8 +175,8 @@ class UploadedBackupRestorePostgresTest {
       assertEquals(0,targetDb.queryForObject("SELECT COUNT(*) FROM locations WHERE id='local-kiosk'",Integer.class));
       assertEquals(90,targetDb.queryForObject("SELECT stock FROM product_location_stock WHERE location_id='backup-kiosk'",Integer.class));
       assertEquals(financeBrand,targetDb.queryForObject("SELECT brand FROM finance.finance_entries",String.class));
-      assertEquals(7,targetDb.queryForObject("SELECT last_number FROM field_ops.counters WHERE tracker='visibility'",Integer.class));
-      assertArrayEquals(new byte[]{1,2,3},targetDb.queryForObject("SELECT photo FROM field_ops.activities WHERE serial_no=7",byte[].class));
+      assertEquals(7,targetDb.queryForObject("SELECT last_number FROM tnv_trackers.counters WHERE tracker='visibility'",Integer.class));
+      assertArrayEquals(new byte[]{1,2,3},targetDb.queryForObject("SELECT photo FROM tnv_trackers.activities WHERE serial_no=7",byte[].class));
       assertEquals(0,targetDb.queryForObject("SELECT COUNT(*) FROM auth_sessions",Integer.class));
       assertEquals(0,targetDb.queryForObject("SELECT COUNT(*) FROM uploaded_backup",Integer.class));
       assertEquals(1,targetDb.queryForObject("SELECT COUNT(*) FROM audit_events WHERE resource='BACKUP' AND action='IMPORT'",Integer.class));

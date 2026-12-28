@@ -51,29 +51,29 @@ class PromoterBreaksController {
     if (input.presenceId() == null || input.presenceId().isBlank() || input.presenceId().length() > 120
         || input.typeId() == null || input.requestId() == null)
       throw invalid("Choose a break type and provide the current punch.");
-    db.queryForList("SELECT id FROM operations.promoters WHERE id=? FOR UPDATE", String.class, promoter);
-    var reports = db.queryForList("SELECT id FROM operations.presence_reports WHERE " + OPEN_PUNCH + " FOR UPDATE",
+    db.queryForList("SELECT id FROM pick_and_mix.promoters WHERE id=? FOR UPDATE", String.class, promoter);
+    var reports = db.queryForList("SELECT id FROM pick_and_mix.presence_reports WHERE " + OPEN_PUNCH + " FOR UPDATE",
         String.class, promoter, input.presenceId());
     if (reports.isEmpty()) throw conflict("Sync your punch-in before starting a break.");
     String reportId = reports.get(0);
     var retries = db.queryForList("""
-        SELECT id FROM operations.promoter_breaks WHERE id=? AND presence_report_id=? AND break_type_id=?
+        SELECT id FROM pick_and_mix.promoter_breaks WHERE id=? AND presence_report_id=? AND break_type_id=?
         """, UUID.class, input.requestId(), reportId, input.typeId());
     if (!retries.isEmpty()) return status(promoter, input.presenceId());
     db.update("""
-        UPDATE operations.promoter_breaks b
+        UPDATE pick_and_mix.promoter_breaks b
         SET ended_at=GREATEST(b.started_at, (r.checked_in_at + interval '24 hours') AT TIME ZONE 'UTC')
-        FROM operations.presence_reports r
+        FROM pick_and_mix.presence_reports r
         WHERE b.promoter_id=? AND b.presence_report_id=r.id AND b.ended_at IS NULL
           AND ((r.checked_in_at + interval '24 hours') AT TIME ZONE 'UTC') <= clock_timestamp()
         """, promoter);
     try {
       int inserted = db.update("""
-          INSERT INTO operations.promoter_breaks
+          INSERT INTO pick_and_mix.promoter_breaks
             (id,presence_report_id,promoter_id,break_type_id,break_label,started_at,planned_minutes)
           SELECT ?, ?, ?, t.id, t.label, clock_timestamp(), t.duration_minutes
-          FROM operations.break_types t WHERE t.id=? AND t.active
-          AND NOT EXISTS (SELECT 1 FROM operations.promoter_disabled_break_types d
+          FROM pick_and_mix.break_types t WHERE t.id=? AND t.active
+          AND NOT EXISTS (SELECT 1 FROM pick_and_mix.promoter_disabled_break_types d
                           WHERE d.break_type_id=t.id AND d.promoter_id=?)
           """, input.requestId(), reportId, promoter, input.typeId(), promoter);
       if (inserted == 0) throw conflict("This break type is no longer available.");
@@ -89,29 +89,29 @@ class PromoterBreaksController {
     String promoter = promoter(request);
     // Take the same punch lock as start and punch-out before updating its break.
     var punches = db.queryForList("""
-        SELECT r.source_presence_id FROM operations.presence_reports r
-        JOIN operations.promoter_breaks b ON b.presence_report_id=r.id
+        SELECT r.source_presence_id FROM pick_and_mix.presence_reports r
+        JOIN pick_and_mix.promoter_breaks b ON b.presence_report_id=r.id
         WHERE b.id=? AND b.promoter_id=? AND r.deleted_at IS NULL FOR UPDATE OF r
         """, String.class, id, promoter);
     if (punches.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Break not found.");
     db.update("""
-        UPDATE operations.promoter_breaks b
+        UPDATE pick_and_mix.promoter_breaks b
         SET ended_at=GREATEST(b.started_at, LEAST(clock_timestamp(),
           (r.checked_in_at + interval '24 hours') AT TIME ZONE 'UTC', r.checked_out_at AT TIME ZONE 'UTC'))
-        FROM operations.presence_reports r
+        FROM pick_and_mix.presence_reports r
         WHERE b.id=? AND b.presence_report_id=r.id AND b.ended_at IS NULL
         """, id);
     return status(promoter, punches.get(0));
   }
 
   private BreakStatus status(String promoter, String presenceId) {
-    var punches = db.queryForList("SELECT id FROM operations.presence_reports WHERE " + OPEN_PUNCH,
+    var punches = db.queryForList("SELECT id FROM pick_and_mix.presence_reports WHERE " + OPEN_PUNCH,
         String.class, promoter, presenceId);
     if (punches.isEmpty()) return new BreakStatus(false, List.of(), null);
     var active = db.query("""
         SELECT id,break_label,started_at,ended_at,planned_minutes,
                floor(extract(epoch FROM (statement_timestamp()-started_at))) AS duration_seconds
-        FROM operations.promoter_breaks WHERE presence_report_id=? AND ended_at IS NULL
+        FROM pick_and_mix.promoter_breaks WHERE presence_report_id=? AND ended_at IS NULL
         """, (row, index) -> entry(row), punches.get(0));
     var available = types(promoter).stream().filter(type -> type.active() && type.allowed()).toList();
     return new BreakStatus(true, available, active.isEmpty() ? null : active.get(0));
@@ -126,7 +126,7 @@ class PromoterBreaksController {
   private List<BreakType> types(String promoterId) {
     return db.query("""
         SELECT t.id,t.label,t.active,t.duration_minutes,d.promoter_id IS NULL AS allowed
-        FROM operations.break_types t LEFT JOIN operations.promoter_disabled_break_types d
+        FROM pick_and_mix.break_types t LEFT JOIN pick_and_mix.promoter_disabled_break_types d
           ON d.break_type_id=t.id AND d.promoter_id=?
         ORDER BY lower(t.label),t.id
         """, (row, index) -> new BreakType(row.getObject("id", UUID.class), row.getString("label"),
@@ -142,7 +142,7 @@ class PromoterBreaksController {
     Integer minutes = durationMinutes(settings);
     try {
       int savedMinutes = db.queryForObject("""
-          INSERT INTO operations.break_types (id,label,active,duration_minutes)
+          INSERT INTO pick_and_mix.break_types (id,label,active,duration_minutes)
           VALUES (?,?,?,COALESCE(?,15)) RETURNING duration_minutes
           """, Integer.class, id, label, active, minutes);
       return new BreakType(id, label, active, true, savedMinutes);
@@ -159,7 +159,7 @@ class PromoterBreaksController {
     Integer minutes = durationMinutes(settings);
     try {
       var saved = db.queryForList("""
-          UPDATE operations.break_types SET label=?,active=?,duration_minutes=COALESCE(?,duration_minutes)
+          UPDATE pick_and_mix.break_types SET label=?,active=?,duration_minutes=COALESCE(?,duration_minutes)
           WHERE id=? RETURNING duration_minutes
           """, Integer.class, label, settings.active(), minutes, id);
       if (saved.isEmpty())
@@ -176,12 +176,12 @@ class PromoterBreaksController {
     requireManager(request);
     if (settings.allowed() == null) throw invalid("Choose whether this promoter can take this break.");
     if (settings.allowed()) {
-      db.update("DELETE FROM operations.promoter_disabled_break_types WHERE promoter_id=? AND break_type_id=?",
+      db.update("DELETE FROM pick_and_mix.promoter_disabled_break_types WHERE promoter_id=? AND break_type_id=?",
           promoterId, typeId);
     } else {
       db.update("""
-          INSERT INTO operations.promoter_disabled_break_types (promoter_id,break_type_id)
-          SELECT p.id,t.id FROM operations.promoters p CROSS JOIN operations.break_types t
+          INSERT INTO pick_and_mix.promoter_disabled_break_types (promoter_id,break_type_id)
+          SELECT p.id,t.id FROM pick_and_mix.promoters p CROSS JOIN pick_and_mix.break_types t
           WHERE p.id=? AND t.id=? ON CONFLICT DO NOTHING
           """, promoterId, typeId);
     }
@@ -207,11 +207,11 @@ class PromoterBreaksController {
                  COALESCE(b.ended_at, CASE WHEN expiry.at <= statement_timestamp() THEN expiry.at END) AS ended_at,
                  d.work_date,d.timezone,p.id AS promoter_id,p.name,p.employee_code,
                  COALESCE(l.name,r.location_name) AS location_name
-          FROM operations.attendance_days d
-          JOIN operations.presence_reports r ON r.attendance_day_id=d.id AND r.deleted_at IS NULL
-          JOIN operations.promoter_breaks b ON b.presence_report_id=r.id
-          JOIN operations.promoters p ON p.id=b.promoter_id
-          LEFT JOIN operations.locations l ON l.id=r.location_id
+          FROM pick_and_mix.attendance_days d
+          JOIN pick_and_mix.presence_reports r ON r.attendance_day_id=d.id AND r.deleted_at IS NULL
+          JOIN pick_and_mix.promoter_breaks b ON b.presence_report_id=r.id
+          JOIN pick_and_mix.promoters p ON p.id=b.promoter_id
+          LEFT JOIN pick_and_mix.locations l ON l.id=r.location_id
           CROSS JOIN LATERAL (SELECT (r.checked_in_at + interval '24 hours') AT TIME ZONE 'UTC' AS at) expiry
           WHERE d.work_date BETWEEN ? AND ?
         """ + filter + """
