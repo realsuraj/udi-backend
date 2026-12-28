@@ -1,6 +1,6 @@
 Project kiosk_management {
   database_type: 'PostgreSQL'
-  Note: 'Kiosk Management schema through migration V42; unqualified account tables are in the configured identity schema. Orange connectors show application relationships. Standard connectors show PostgreSQL foreign keys.'
+  Note: 'Kiosk Management schema through migration V66; shared account and administration tables are in public. Orange connectors show application relationships. Standard connectors show PostgreSQL foreign keys.'
 }
 
 // Diagram source for dbdiagram.io. Orange logical references and view boxes are for visualization.
@@ -578,7 +578,7 @@ Table pick_and_mix.kiosk_inventory_movements {
   Note: 'OPENING stores the starting baseline. COUNT stores physical_count minus expected_count as delta. Sales, reversals, inward stock and other adjustments are also recorded here.'
 }
 
-Table pick_and_mix.inventory_update_policy {
+Table public.inventory_update_policy {
   id integer [pk]
   monday_only boolean [not null]
 
@@ -652,7 +652,7 @@ Table pick_and_mix.imported_sales {
 
 // Notifications
 
-Table pick_and_mix.notification_settings {
+Table public.notification_settings {
   id integer [pk]
   sales_email text [not null, default: `''::character varying`]
   daily_sales boolean [not null, default: false]
@@ -667,7 +667,7 @@ Table pick_and_mix.notification_settings {
   }
 }
 
-Table pick_and_mix.notification_sender {
+Table public.notification_sender {
   id integer [pk]
   provider varchar(20) [not null, default: `'SERVER_SMTP'::character varying`]
   email varchar(254) [not null, default: `''::character varying`]
@@ -680,12 +680,12 @@ Table pick_and_mix.notification_sender {
   }
 }
 
-Table pick_and_mix.notification_sales_periods {
+Table public.notification_sales_periods {
   frequency varchar(10) [pk]
   period_end date [not null]
 }
 
-Table pick_and_mix.notification_low_stock {
+Table public.notification_low_stock {
   location_id varchar(80) [not null]
   product_id varchar(36) [not null]
   area varchar(12) [not null]
@@ -867,8 +867,8 @@ Ref issued_access_promoter_id_fkey: pick_and_mix.issued_access.promoter_id > pic
 Ref location_events_day_fk: pick_and_mix.location_events.(attendance_day_id, promoter_id) > pick_and_mix.attendance_days.(id, promoter_id)
 Ref location_events_promoter_id_fkey: pick_and_mix.location_events.promoter_id > pick_and_mix.promoters.id
 Ref locations_back_office_id_fkey: pick_and_mix.locations.back_office_id > pick_and_mix.back_offices.id
-Ref notification_low_stock_location_id_fkey: pick_and_mix.notification_low_stock.location_id > pick_and_mix.locations.id [delete: cascade]
-Ref notification_low_stock_product_id_fkey: pick_and_mix.notification_low_stock.product_id > pick_and_mix.products.id [delete: cascade]
+Ref notification_low_stock_location_id_fkey: public.notification_low_stock.location_id > pick_and_mix.locations.id [delete: cascade]
+Ref notification_low_stock_product_id_fkey: public.notification_low_stock.product_id > pick_and_mix.products.id [delete: cascade]
 Ref presence_reports_day_fk: pick_and_mix.presence_reports.(attendance_day_id, promoter_id) > pick_and_mix.attendance_days.(id, promoter_id)
 Ref presence_reports_promoter_id_access_id_fkey: pick_and_mix.presence_reports.(promoter_id, access_id) > pick_and_mix.issued_access.(promoter_id, id)
 Ref product_available_locations_location_id_fkey: pick_and_mix.product_available_locations.location_id > pick_and_mix.locations.id [delete: cascade]

@@ -49,11 +49,21 @@ class FieldTrackerController {
         SELECT a.serial_no AS serial,a.revision,a.asm_id AS "asmId",COALESCE(u.display_name,a.asm_name) AS "asmName",
                a.city,a.zone,a.channel,a.start_date AS "start",a.end_date AS "end",a.status,a.purpose,a.brand,
                a.store_name AS store,a.display_type AS "displayType",a.outlet_location AS location,
-               a.allocated_by_name AS "allocatedBy",a.photo IS NOT NULL AS "hasPhoto"
+               a.allocated_by_name AS "allocatedBy",a.photo IS NOT NULL AS "hasPhoto",
+               a.store_manager_id AS "storeManagerId"
         FROM tnv_trackers.activities a LEFT JOIN app_users u ON u.id=a.asm_id
         WHERE a.tracker=? AND a.deleted_at IS NULL AND a.start_date<=? AND a.end_date>=? AND (? OR a.asm_id=? OR a.store_manager_id=?)
         ORDER BY a.start_date,a.serial_no
         """,tracker,LocalDate.of(year,12,31),LocalDate.of(year,1,1),allEmployees,actor.id(),actor.id());
+    boolean manager = AccessRoles.canManageField(actor.role());
+    boolean assignedEditor = AccessRoles.ASM.equals(actor.role()) ||
+        (AccessRoles.BRAND_MANAGER.equals(actor.role()) && "visibility".equals(tracker));
+    for (var row : rows) {
+      var storeManager = row.remove("storeManagerId");
+      boolean assigned = actor.id().equals(row.get("asmId")) || actor.id().equals(storeManager);
+      row.put("canEdit", manager || (assignedEditor && assigned));
+      row.put("canDelete", "SUPER_ADMIN".equals(actor.role()) || (assignedEditor && assigned));
+    }
     var people = db.queryForList("""
         SELECT id,display_name AS name,login FROM app_users WHERE role='ASM' AND (? OR id=?) ORDER BY display_name,id
         """,allEmployees,actor.id());
@@ -131,11 +141,17 @@ class FieldTrackerController {
   @Transactional
   ResponseEntity<Void> delete(HttpServletRequest request,@PathVariable String tracker,@PathVariable int serial,
                               @RequestParam int revision) {
-    var actor=requireOwner(request,tracker);
+    var actor=authorize(request,tracker);
+    boolean owner = "SUPER_ADMIN".equals(actor.role());
+    boolean assignedEditor = AccessRoles.ASM.equals(actor.role()) ||
+        (AccessRoles.BRAND_MANAGER.equals(actor.role()) && "visibility".equals(tracker));
+    if (!owner && !assignedEditor)
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN,"You cannot delete tracker records.");
     int changed=db.update("""
         UPDATE tnv_trackers.activities SET deleted_at=CURRENT_TIMESTAMP,deleted_by=?,revision=revision+1
         WHERE tracker=? AND serial_no=? AND revision=? AND deleted_at IS NULL
-        """,actor.id(),tracker,serial,revision);
+          AND (? OR asm_id=? OR store_manager_id=?)
+        """,actor.id(),tracker,serial,revision,owner,actor.id(),actor.id());
     if (changed!=1) throw new ResponseStatusException(HttpStatus.CONFLICT,"Activity changed or already removed. Refresh and try again.");
     return ResponseEntity.noContent().build();
   }

@@ -152,6 +152,8 @@ class FieldTrackerTest {
         .andExpect(jsonPath("$.rows[0].zone").value("REST OF WEST07"));
     mvc.perform(get(url).param("year","2026").header("Authorization",other))
       .andExpect(status().isOk()).andExpect(jsonPath("$.rows[0].asmName").value("one"))
+      .andExpect(jsonPath("$.rows[0].canEdit").value(false))
+      .andExpect(jsonPath("$.rows[0].canDelete").value(false))
       .andExpect(jsonPath("$.people.length()").value(2));
     mvc.perform(get(url).param("year","2026").header("Authorization",finance)).andExpect(status().isForbidden());
     mvc.perform(get("/api/v1/admin/finance/dashboard").header("Authorization",asm)).andExpect(status().isForbidden());
@@ -160,10 +162,13 @@ class FieldTrackerTest {
     mvc.perform(multipart(url).file(data(edit)).header("Authorization",asm)).andExpect(status().isOk());
     mvc.perform(multipart(url).file(data(edit)).header("Authorization",asm)).andExpect(status().isConflict());
     mvc.perform(multipart(url).file(data(travel.replace("2027","2025"))).header("Authorization",asm)).andExpect(status().isBadRequest());
-    for (String token : new String[]{admin,asm})
-      mvc.perform(delete(url+"/1?revision=2").header("Authorization",token)).andExpect(status().isForbidden());
+    mvc.perform(delete(url+"/1?revision=2").header("Authorization",admin)).andExpect(status().isForbidden());
+    mvc.perform(delete(url+"/1?revision=2").header("Authorization",other)).andExpect(status().isConflict());
     mvc.perform(delete(url+"/1?revision=1").header("Authorization",owner)).andExpect(status().isConflict());
-    mvc.perform(delete(url+"/1?revision=2").header("Authorization",owner)).andExpect(status().isNoContent());
+    mvc.perform(get(url).param("year","2026").header("Authorization",asm))
+      .andExpect(jsonPath("$.rows[0].canEdit").value(true))
+      .andExpect(jsonPath("$.rows[0].canDelete").value(true));
+    mvc.perform(delete(url+"/1?revision=2").header("Authorization",asm)).andExpect(status().isNoContent());
     mvc.perform(get(url).param("year","2027").header("Authorization",owner)).andExpect(jsonPath("$.rows").isEmpty());
     mvc.perform(multipart(url).file(data(travel)).header("Authorization",asm)).andExpect(jsonPath("$.serial").value(2));
   }
@@ -205,6 +210,10 @@ class FieldTrackerTest {
     mvc.perform(multipart(url).file(data(row.replace("{","{\"serial\":1,\"revision\":2,\"removePhoto\":true,"))).header("Authorization",asm))
       .andExpect(status().isOk());
     mvc.perform(get(url+"/1/photo").header("Authorization",admin)).andExpect(status().isNotFound());
+    mvc.perform(delete(url+"/1?revision=3").header("Authorization",other)).andExpect(status().isConflict());
+    mvc.perform(delete(url+"/1?revision=2").header("Authorization",asm)).andExpect(status().isConflict());
+    mvc.perform(delete(url+"/1?revision=3").header("Authorization",asm)).andExpect(status().isNoContent());
+    mvc.perform(get(url).param("year","2026").header("Authorization",asm)).andExpect(jsonPath("$.rows").isEmpty());
   }
 
   @Test void typedOutletIsRegisteredAndReusedWithoutCaseDuplicates() throws Exception {

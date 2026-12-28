@@ -40,9 +40,9 @@ backup() (
   archive="$backup_dir/udi-$stamp.dump"
   partial=$(mktemp "$backup_dir/.udi-XXXXXX") || exit 1
   trap 'rm -f -- "$partial"' EXIT
-  set -- --schema=udi_management
+  set --
   # Release backups run before Flyway, so include either generation of workspace schemas.
-  for schema in finance pick_and_mix tnv_trackers operations field_ops; do
+  for schema in public udi_management kiosk_management finance pick_and_mix tnv_trackers operations field_ops; do
     exists=$(psql -X --no-password -At -v ON_ERROR_STOP=1 -c "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = '$schema')") || exit 1
     if [ "$exists" = t ]; then
       set -- "$@" --schema="$schema"

@@ -151,7 +151,16 @@ final class NativeDatabaseBackup {
     var match = RELATION.matcher(qualifiedTarget);
     if (!match.matches()) throw new IOException("Unexpected database relation.");
     var relation = relation(match.group(1), match.group(2));
-    if (relation.schema().equals(targetSchema)) return new Relation(sourceSchema, relation.name());
+    if (relation.schema().equals(targetSchema)) {
+      var shared = new Relation(sourceSchema, relation.name());
+      if (sourceTables.containsKey(shared) || sourceSequences.containsKey(shared)) return shared;
+      // V66 consolidated settings previously kept with Pick & Mix.
+      for (String previous : List.of("pick_and_mix", "operations")) {
+        var old = new Relation(previous, relation.name());
+        if (sourceTables.containsKey(old) || sourceSequences.containsKey(old)) return old;
+      }
+      return shared;
+    }
     // V65 renamed both workspaces. V42 moved operations out of the primary schema.
     if (relation.schema().equals("pick_and_mix") && !sourceTables.containsKey(relation)
         && !sourceSequences.containsKey(relation)) relation = new Relation("operations", relation.name());
