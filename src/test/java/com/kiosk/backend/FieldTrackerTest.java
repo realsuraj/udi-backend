@@ -36,7 +36,9 @@ class FieldTrackerTest {
     new ResourceDatabasePopulator(new ClassPathResource("db/migration/V39__field_masters_and_deletion.sql"), new ClassPathResource("db/migration/V41__mobile_tracker_accounts.sql"), new ClassPathResource("db/migration/V46__field_profiles.sql"), new ClassPathResource("db/migration/V47__visibility_allocation_details.sql"),
         new ClassPathResource("db/migration/V56__field_activity_channels_and_zones.sql"),
         new ClassPathResource("db/migration/V61__field_business_zones.sql")).execute(source);
-    prepare(new JdbcTemplate(source));
+    var db = new JdbcTemplate(source);
+    db.execute("ALTER SCHEMA field_ops RENAME TO tnv_trackers");
+    prepare(db);
   }
 
   private void prepare(JdbcTemplate db) {
@@ -80,14 +82,14 @@ class FieldTrackerTest {
       db.update("INSERT INTO products(id,sku,name,price) VALUES('prior-product','PRIOR','Prior product',10)");
       db.update("INSERT INTO product_location_stock(product_id,location_id,stock) VALUES('prior-product','prior-location',5)");
       migrations.target("latest").load().migrate();
-      Assertions.assertEquals("Prior store", db.queryForObject("SELECT name FROM operations.locations WHERE id='prior-location'",String.class));
-      Assertions.assertEquals(5, db.queryForObject("SELECT stock FROM operations.product_location_stock WHERE product_id='prior-product'",Integer.class));
-      db.update("UPDATE operations.product_location_stock SET stock=9 WHERE product_id='prior-product'");
-      Assertions.assertEquals(9,db.queryForObject("SELECT closing_stock FROM operations.kiosk_daily_stock WHERE product_id='prior-product' ORDER BY business_date DESC LIMIT 1",Integer.class));
+      Assertions.assertEquals("Prior store", db.queryForObject("SELECT name FROM pick_and_mix.locations WHERE id='prior-location'",String.class));
+      Assertions.assertEquals(5, db.queryForObject("SELECT stock FROM pick_and_mix.product_location_stock WHERE product_id='prior-product'",Integer.class));
+      db.update("UPDATE pick_and_mix.product_location_stock SET stock=9 WHERE product_id='prior-product'");
+      Assertions.assertEquals(9,db.queryForObject("SELECT closing_stock FROM pick_and_mix.kiosk_daily_stock WHERE product_id='prior-product' ORDER BY business_date DESC LIMIT 1",Integer.class));
       Assertions.assertEquals("tracker_test",db.queryForObject("SELECT table_schema FROM information_schema.tables WHERE table_name='app_users'",String.class));
       // A previously configured JDBC URL may name only the identity schema.
       var hikari = new com.zaxxer.hikari.HikariConfig();
-      hikari.setJdbcUrl(pg.dataSource().getUrl().replace(",operations",""));
+      hikari.setJdbcUrl(pg.dataSource().getUrl().replace(",pick_and_mix,operations",""));
       hikari.setUsername(pg.dataSource().getUsername());
       hikari.setPassword(pg.dataSource().getPassword());
       var settings = new java.util.Properties();
@@ -100,8 +102,8 @@ class FieldTrackerTest {
         Assertions.assertEquals("Prior store",runtime.queryForObject("SELECT name FROM locations WHERE id='prior-location'",String.class));
         Assertions.assertEquals("tracker_test",runtime.queryForObject("SELECT current_schema()",String.class));
       }
-      Assertions.assertEquals("Prior",db.queryForObject("SELECT name FROM field_ops.brands",String.class));
-      Assertions.assertEquals("Original",db.queryForObject("SELECT name FROM field_ops.stores",String.class));
+      Assertions.assertEquals("Prior",db.queryForObject("SELECT name FROM tnv_trackers.brands",String.class));
+      Assertions.assertEquals("Original",db.queryForObject("SELECT name FROM tnv_trackers.stores",String.class));
       prepare(db);
       scopedRecordsOverlapBothYearsAndRejectStaleChanges();
       storePhotosAreProtectedAndRemainOnEdit();
@@ -150,6 +152,8 @@ class FieldTrackerTest {
         .andExpect(jsonPath("$.rows[0].zone").value("REST OF WEST07"));
     mvc.perform(get(url).param("year","2026").header("Authorization",other))
       .andExpect(status().isOk()).andExpect(jsonPath("$.rows[0].asmName").value("one"))
+      .andExpect(jsonPath("$.rows[0].canEdit").value(false))
+      .andExpect(jsonPath("$.rows[0].canDelete").value(false))
       .andExpect(jsonPath("$.people.length()").value(2));
     mvc.perform(get(url).param("year","2026").header("Authorization",finance)).andExpect(status().isForbidden());
     mvc.perform(get("/api/v1/admin/finance/dashboard").header("Authorization",asm)).andExpect(status().isForbidden());
@@ -158,10 +162,13 @@ class FieldTrackerTest {
     mvc.perform(multipart(url).file(data(edit)).header("Authorization",asm)).andExpect(status().isOk());
     mvc.perform(multipart(url).file(data(edit)).header("Authorization",asm)).andExpect(status().isConflict());
     mvc.perform(multipart(url).file(data(travel.replace("2027","2025"))).header("Authorization",asm)).andExpect(status().isBadRequest());
-    for (String token : new String[]{admin,asm})
-      mvc.perform(delete(url+"/1?revision=2").header("Authorization",token)).andExpect(status().isForbidden());
+    mvc.perform(delete(url+"/1?revision=2").header("Authorization",admin)).andExpect(status().isForbidden());
+    mvc.perform(delete(url+"/1?revision=2").header("Authorization",other)).andExpect(status().isConflict());
     mvc.perform(delete(url+"/1?revision=1").header("Authorization",owner)).andExpect(status().isConflict());
-    mvc.perform(delete(url+"/1?revision=2").header("Authorization",owner)).andExpect(status().isNoContent());
+    mvc.perform(get(url).param("year","2026").header("Authorization",asm))
+      .andExpect(jsonPath("$.rows[0].canEdit").value(true))
+      .andExpect(jsonPath("$.rows[0].canDelete").value(true));
+    mvc.perform(delete(url+"/1?revision=2").header("Authorization",asm)).andExpect(status().isNoContent());
     mvc.perform(get(url).param("year","2027").header("Authorization",owner)).andExpect(jsonPath("$.rows").isEmpty());
     mvc.perform(multipart(url).file(data(travel)).header("Authorization",asm)).andExpect(jsonPath("$.serial").value(2));
   }
@@ -203,21 +210,35 @@ class FieldTrackerTest {
     mvc.perform(multipart(url).file(data(row.replace("{","{\"serial\":1,\"revision\":2,\"removePhoto\":true,"))).header("Authorization",asm))
       .andExpect(status().isOk());
     mvc.perform(get(url+"/1/photo").header("Authorization",admin)).andExpect(status().isNotFound());
+    mvc.perform(delete(url+"/1?revision=3").header("Authorization",other)).andExpect(status().isConflict());
+    mvc.perform(delete(url+"/1?revision=2").header("Authorization",asm)).andExpect(status().isConflict());
+    mvc.perform(delete(url+"/1?revision=3").header("Authorization",asm)).andExpect(status().isNoContent());
+    mvc.perform(get(url).param("year","2026").header("Authorization",asm)).andExpect(jsonPath("$.rows").isEmpty());
   }
 
   @Test void typedOutletIsRegisteredAndReusedWithoutCaseDuplicates() throws Exception {
     String url=path+"visibility";
     mvc.perform(post(url+"/masters").contentType("application/json").content("{\"type\":\"brand\",\"name\":\"Barilla\"}")
       .header("Authorization",admin)).andExpect(status().isOk());
+    mvc.perform(get(url+"/masters").header("Authorization",admin))
+      .andExpect(status().isOk()).andExpect(jsonPath("$.brands[0]").value("Barilla"));
     String row="""
-        {"asmId":"one","city":"Thane, Maharashtra","start":"2026-12-01","end":"2027-01-31",
+        {"asmId":"one","city":"New Township, Maharashtra","zone":"WEST01","zoneLinkedCity":true,"start":"2026-12-01","end":"2027-01-31",
         "brand":"Barilla","store":"New Outlet","displayType":"FSU","status":"Planned","createOutlet":true}
         """;
     mvc.perform(multipart(url).file(data(row)).header("Authorization",asm)).andExpect(status().isOk());
     mvc.perform(multipart(url).file(data(row.replace("New Outlet","new outlet"))).header("Authorization",asm)).andExpect(status().isOk());
     mvc.perform(get(url).param("year","2027").header("Authorization",admin)).andExpect(status().isOk())
       .andExpect(jsonPath("$.masters.stores.length()").value(1))
+      .andExpect(jsonPath("$.rows[0].city").value("New Township, Maharashtra"))
+      .andExpect(jsonPath("$.rows[0].zone").value("WEST01"))
       .andExpect(jsonPath("$.rows[0].store").value("New Outlet"))
       .andExpect(jsonPath("$.rows[1].store").value("New Outlet"));
+    String linked = row.replace("New Township, Maharashtra", "Mumbai");
+    mvc.perform(multipart(url).file(data(linked)).header("Authorization",asm)).andExpect(status().isOk());
+    mvc.perform(multipart(url).file(data(linked.replace("WEST01", "NORTH04"))).header("Authorization",asm))
+      .andExpect(status().isBadRequest());
+    mvc.perform(get(url).param("year","2027").header("Authorization",admin)).andExpect(status().isOk())
+      .andExpect(jsonPath("$.rows[2].city").value("Mumbai, Maharashtra"));
   }
 }

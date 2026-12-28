@@ -2,6 +2,7 @@ package com.kiosk.backend;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -40,11 +41,17 @@ final class UploadedBackupController {
   private final TokenService tokens;
   private final UploadedBackup backup;
   private final UploadedBackupRestore restoration;
+  private final String website;
+  private final String websiteLabel;
 
-  UploadedBackupController(TokenService tokens, UploadedBackup backup, UploadedBackupRestore restoration) {
+  UploadedBackupController(TokenService tokens, UploadedBackup backup, UploadedBackupRestore restoration,
+      @Value("${kiosk.restore-website}") String website) {
     this.tokens = tokens;
     this.backup = backup;
     this.restoration = restoration;
+    this.website = website.strip();
+    if (this.website.isEmpty()) throw new IllegalArgumentException("A restore website is required.");
+    this.websiteLabel = this.website.contains("://") ? "Local website URL" : "Live website subdomain";
   }
 
   @GetMapping(value = PATH, produces = MediaType.TEXT_HTML_VALUE)
@@ -57,17 +64,20 @@ final class UploadedBackupController {
   @PostMapping(value = RESTORE_PATH, consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
   ResponseEntity<String> restore(HttpServletRequest request,
       @CookieValue(name = AdminSessionController.COOKIE, required = false) String session,
-      @RequestParam String csrf, @RequestParam String confirmation, @RequestParam MultipartFile archive) {
-    authorize(request, session);
+      @RequestParam String csrf, @RequestParam(defaultValue = "") String website,
+      @RequestParam String confirmation, @RequestParam MultipartFile archive) {
+    var actor = authorize(request, session);
     if (!MessageDigest.isEqual(csrf(session).getBytes(StandardCharsets.UTF_8), csrf.getBytes(StandardCharsets.UTF_8)))
       return page(session,HttpStatus.FORBIDDEN,"The form expired. Reload before restoring.");
+    if (!this.website.equals(website.strip()))
+      return page(session, HttpStatus.BAD_REQUEST, "Enter the exact " + websiteLabel.toLowerCase(java.util.Locale.ROOT) + " shown on this page.");
     if (!"RESTORE".equals(confirmation))
       return page(session,HttpStatus.BAD_REQUEST,"Type RESTORE to confirm the database replacement.");
     boolean acquired = false;
     try {
       acquired = BackupRestoreGate.tryRestore();
       if (!acquired) return page(session, HttpStatus.SERVICE_UNAVAILABLE, "Database maintenance is in progress. Try again shortly.");
-      var result = restoration.restore(authorize(request, session), archive);
+      var result = restoration.restore(actor, archive);
       var expired = ResponseCookie.from(AdminSessionController.COOKIE, "").httpOnly(true).secure(request.isSecure())
           .sameSite("Strict").path(AdminSessionController.COOKIE_PATH).maxAge(Duration.ZERO).build();
       return html(HttpStatus.OK).header(HttpHeaders.SET_COOKIE,expired.toString()).body("""
@@ -160,6 +170,10 @@ final class UploadedBackupController {
                 label { font-weight: 600; }
                 input, button { font: inherit; max-width: 100%%; }
                 input { border: 1px solid var(--border); border-radius: .45rem; padding: .5rem; }
+                #website { width: min(100%%, 26rem); }
+                #destination { overflow-wrap: anywhere; }
+                #confirmation-step { display: grid; gap: .5rem; justify-items: start; }
+                #confirmation-step[hidden] { display: none; }
                 button { background: #a52b35; color: white; border: 0; border-radius: .5rem; padding: .6rem 1rem; cursor: pointer; font-weight: 600; }
                 button:disabled { opacity: .55; cursor: default; }
                 [role="status"], [role="alert"] { padding: .65rem .85rem; border: 1px solid var(--border); border-radius: .5rem; }
@@ -178,8 +192,13 @@ final class UploadedBackupController {
                     <label for="archive">Database backup file</label>
                     <input type="file" name="archive" id="archive" accept=".dump,.zip,.sql" aria-describedby="formats" required>
                     <small id="formats">PostgreSQL .dump, UDI .zip or UDI .sql up to %d MB</small>
-                    <label for="confirmation">Type RESTORE to confirm</label>
-                    <input id="confirmation" name="confirmation" pattern="RESTORE" autocomplete="off" spellcheck="false" required>
+                    <label for="website">%s</label>
+                    <small id="destination">Enter <strong>%s</strong> to confirm the destination.</small>
+                    <input id="website" name="website" aria-describedby="destination" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+                    <div id="confirmation-step" hidden>
+                      <label for="confirmation">Type RESTORE to confirm</label>
+                      <input id="confirmation" name="confirmation" pattern="RESTORE" autocomplete="off" autocapitalize="none" spellcheck="false" required disabled>
+                    </div>
                     <button id="start-restore" type="submit" disabled>Start restore</button>
                     <span id="restore-status" role="status"></span>
                     <noscript>Enable JavaScript to start a restore from this page.</noscript>
@@ -190,13 +209,21 @@ final class UploadedBackupController {
               <script nonce="%s">
                 const form = document.querySelector('#restore-form');
                 const file = form.elements.archive;
+                const website = form.elements.website;
+                const destination = document.querySelector('#destination strong').textContent;
+                const step = document.querySelector('#confirmation-step');
                 const confirmation = form.elements.confirmation;
                 const button = document.querySelector('#start-restore');
                 let restoring = false;
                 function update() {
-                  button.disabled = restoring || file.files.length !== 1 || confirmation.value !== 'RESTORE';
+                  const matches = website.value.trim() === destination;
+                  step.hidden = !matches;
+                  confirmation.disabled = !matches;
+                  if (!matches) confirmation.value = '';
+                  button.disabled = restoring || !matches || file.files.length !== 1 || confirmation.value !== 'RESTORE';
                 }
                 file.addEventListener('change', update);
+                website.addEventListener('input', update);
                 confirmation.addEventListener('input', update);
                 form.addEventListener('submit', event => {
                   update();
@@ -216,7 +243,8 @@ final class UploadedBackupController {
                 update();
               </script>
             </html>
-            """.formatted(notice, RESTORE_PATH, csrf(session), UploadedBackup.MAX_UPLOAD_MB, safety, nonce));
+            """.formatted(notice, RESTORE_PATH, csrf(session), UploadedBackup.MAX_UPLOAD_MB,
+                websiteLabel, HtmlUtils.htmlEscape(website), safety, nonce));
   }
 
   private static ResponseEntity.BodyBuilder html(HttpStatus status) {

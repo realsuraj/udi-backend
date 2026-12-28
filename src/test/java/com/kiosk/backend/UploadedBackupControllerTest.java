@@ -21,7 +21,13 @@ class UploadedBackupControllerTest {
   private final TokenService tokens = mock(TokenService.class);
   private final UploadedBackup backups = mock(UploadedBackup.class);
   private final UploadedBackupRestore restoration = mock(UploadedBackupRestore.class);
-  private final MockMvc api = MockMvcBuilders.standaloneSetup(new UploadedBackupController(tokens,backups,restoration)).build();
+  private static final String LOCAL = "http://127.0.0.1:5173";
+  private static final String LIVE = "udiadmin.udiservice.com";
+  private final MockMvc api = apiFor(LOCAL);
+
+  private MockMvc apiFor(String website) {
+    return MockMvcBuilders.standaloneSetup(new UploadedBackupController(tokens, backups, restoration, website)).build();
+  }
   private final Principal owner = new Principal("owner","owner","SUPER_ADMIN","Owner",null);
   private final Cookie session = new Cookie(AdminSessionController.COOKIE,"session");
   private final MockMultipartFile dump = new MockMultipartFile("archive", "database.dump", "application/octet-stream", new byte[]{1});
@@ -31,6 +37,9 @@ class UploadedBackupControllerTest {
     api.perform(get(UploadedBackupController.PATH).cookie(session))
         .andExpect(status().isOk())
         .andExpect(content().string(containsString("Restore database")))
+        .andExpect(content().string(containsString("Local website URL")))
+        .andExpect(content().string(containsString(LOCAL)))
+        .andExpect(content().string(containsString("id=\"confirmation-step\" hidden")))
         .andExpect(content().string(containsString("Type RESTORE")))
         .andExpect(content().string(containsString("accept=\".dump,.zip,.sql\"")))
         .andExpect(content().string(containsString("type=\"submit\" disabled")))
@@ -48,7 +57,23 @@ class UploadedBackupControllerTest {
         .param("csrf","wrong").param("confirmation","RESTORE"))
         .andExpect(status().isForbidden());
     api.perform(multipart(UploadedBackupController.RESTORE_PATH).file(dump).cookie(session)
-        .param("csrf",csrf()).param("confirmation","yes"))
+        .param("csrf",csrf()).param("website",LOCAL).param("confirmation","yes"))
+        .andExpect(status().isBadRequest());
+    verify(restoration,never()).restore(any(),any());
+  }
+
+  @Test void restoreRejectsMissingOrIncorrectDestinationBeforeCallingRestore() throws Exception {
+    when(tokens.backupDownloadUser("session")).thenReturn(owner);
+    var live = apiFor(LIVE);
+    live.perform(get(UploadedBackupController.PATH).cookie(session))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("Live website subdomain")))
+        .andExpect(content().string(containsString(LIVE)));
+    api.perform(multipart(UploadedBackupController.RESTORE_PATH).file(dump).cookie(session)
+        .param("csrf",csrf()).param("confirmation","RESTORE"))
+        .andExpect(status().isBadRequest());
+    live.perform(multipart(UploadedBackupController.RESTORE_PATH).file(dump).cookie(session)
+        .param("csrf",csrf()).param("website",LOCAL).param("confirmation","RESTORE"))
         .andExpect(status().isBadRequest());
     verify(restoration,never()).restore(any(),any());
   }
@@ -57,7 +82,7 @@ class UploadedBackupControllerTest {
     when(tokens.backupDownloadUser("session")).thenReturn(owner);
     when(restoration.restore(owner,dump)).thenReturn(new UploadedBackupRestore.Result("database.dump","before-restore.zip","restored-owner"));
     api.perform(multipart(UploadedBackupController.RESTORE_PATH).file(dump).cookie(session)
-        .param("csrf",csrf()).param("confirmation","RESTORE"))
+        .param("csrf",csrf()).param("website",LOCAL).param("confirmation","RESTORE"))
         .andExpect(status().isOk()).andExpect(content().string(containsString("Backup restored successfully")))
         .andExpect(content().string(containsString("before-restore.zip")))
         .andExpect(header().string("Set-Cookie",containsString("Max-Age=0")));

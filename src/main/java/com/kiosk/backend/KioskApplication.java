@@ -341,7 +341,7 @@ class ApiController {
         CASE WHEN incentive_type='DAILY_TARGET' THEN 'DAILY' ELSE 'MONTHLY' END AS "periodType",
         period_start AS "periodStart",period_end AS "periodEnd",target_quantity AS "targetValue",
         actual_quantity AS "actualValue",actual_quantity*100.0/target_quantity AS "achievementPercent"
-      FROM operations.incentive_progress WHERE promoter_id=? AND NOT completed AND target_quantity IS NOT NULL
+      FROM pick_and_mix.incentive_progress WHERE promoter_id=? AND NOT completed AND target_quantity IS NOT NULL
       """,require(r,"PROMOTER").promoterId());
   }
   @Transactional

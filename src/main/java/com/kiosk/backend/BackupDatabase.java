@@ -43,20 +43,23 @@ final class BackupDatabase {
       tables.put("finance_import_batches", name("finance", "finance_import_batches"));
     }
     if (installed.compareTo(MigrationVersion.fromVersion("38")) >= 0) {
-      tables.put("field_counters", name("field_ops", "counters"));
+      String trackerSchema = renamed(installed) ? "tnv_trackers" : "field_ops";
+      tables.put("field_counters", name(trackerSchema, "counters"));
       if (installed.compareTo(MigrationVersion.fromVersion("39")) >= 0) {
-        tables.put("field_brands", name("field_ops", "brands"));
-        tables.put("field_stores", name("field_ops", "stores"));
+        tables.put("field_brands", name(trackerSchema, "brands"));
+        tables.put("field_stores", name(trackerSchema, "stores"));
       }
-      tables.put("field_activities", name("field_ops", "activities"));
+      tables.put("field_activities", name(trackerSchema, "activities"));
     }
     if (installed.compareTo(MigrationVersion.fromVersion("42")) >= 0) {
-      try (var query = connection.prepareStatement("""
-          SELECT tablename FROM pg_tables WHERE schemaname = 'operations' ORDER BY tablename
-          """); var rows = query.executeQuery()) {
-        while (rows.next()) {
-          String table = rows.getString(1);
-          tables.put(table, name("operations", table));
+      String pickSchema = renamed(installed) ? "pick_and_mix" : "operations";
+      try (var query = connection.prepareStatement("SELECT tablename FROM pg_tables WHERE schemaname = ? ORDER BY tablename")) {
+        query.setString(1, pickSchema);
+        try (var rows = query.executeQuery()) {
+          while (rows.next()) {
+            String table = rows.getString(1);
+            tables.put(table, name(pickSchema, table));
+          }
         }
       }
     }
@@ -65,16 +68,21 @@ final class BackupDatabase {
 
   record Sequence(String qualifiedName, long increment) {}
 
+  private static boolean renamed(MigrationVersion version) {
+    return version.compareTo(MigrationVersion.fromVersion("65")) >= 0;
+  }
+
   static Map<String, Sequence> sequences(Connection connection, String schema) throws SQLException {
     var sequences = new LinkedHashMap<String, Sequence>();
-    boolean operations = MigrationVersion.fromVersion(version(connection, schema))
-        .compareTo(MigrationVersion.fromVersion("42")) >= 0;
+    var installed = MigrationVersion.fromVersion(version(connection, schema));
+    boolean hasPickSchema = installed.compareTo(MigrationVersion.fromVersion("42")) >= 0;
     try (var query = connection.prepareStatement("""
         SELECT schemaname, sequencename, increment_by FROM pg_sequences
-        WHERE schemaname = ? OR (? AND schemaname = 'operations') ORDER BY sequencename
+        WHERE schemaname = ? OR (? AND schemaname = ?) ORDER BY sequencename
         """)) {
       query.setString(1, schema);
-      query.setBoolean(2, operations);
+      query.setBoolean(2, hasPickSchema);
+      query.setString(3, renamed(installed) ? "pick_and_mix" : "operations");
       try (var rows = query.executeQuery()) {
         while (rows.next()) sequences.put(rows.getString(2),
             new Sequence(name(rows.getString(1), rows.getString(2)), rows.getLong(3)));
