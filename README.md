@@ -69,7 +69,7 @@ In the mobile app, open **Profile** to change the profile photo or upload a work
 
 Without containers, the backend creates `profile/` and `work/` under `~/Documents/PromoterManagement/images` on the first upload. Set `PROMOTER_IMAGES_DIR` to use a different directory, including a redirected Documents folder. The `promoter_photos` table stores metadata and a server-relative image URL. The API requires an admin or the photo owner to view the file. Back up the image directory together with PostgreSQL.
 
-For Docker, create the photo directory on the Docker host and set these values in the environment or a `java-backend/.env` file before running `docker compose up --build -d` from `java-backend`:
+For Docker, create the photo directory on the Docker host and set these values in the environment or a `udi-backend/.env` file before running `docker compose up --build -d` from `udi-backend`:
 
 ```dotenv
 PROMOTER_IMAGES_HOST_DIR=C:/Users/your-user/Documents/PromoterManagement/images
