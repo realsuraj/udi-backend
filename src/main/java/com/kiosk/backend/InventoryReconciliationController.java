@@ -22,7 +22,7 @@ class InventoryReconciliationController {
   record Tally(int expected, int physical, int variance, String actor, OffsetDateTime at) {}
   record Row(String productId, String name, String sku, long opening, long inward, long salesOutward,
       long reversals, long adjustments, long expectedClosing, long tallyAdjustment, long systemClosing,
-      long unexplainedDifference, long countEvents, long countVariances, Tally latestTally, boolean recorded) {}
+      long unexplainedDifference, long countEvents, long countVariances, Tally latestTally, Tally previousTally, boolean recorded) {}
   record EarlierSale(String productId, String name, String sku, long units, long pieces) {}
   record Report(LocalDate date, LocalDate from, LocalDate to, OffsetDateTime trackingStartedAt, boolean available,
       boolean partial, List<Row> rows, List<EarlierSale> earlierSales) {}
@@ -106,16 +106,20 @@ class InventoryReconciliationController {
       }
     }, locationId, partial ? started : start,end);
     var tallies = new HashMap<String,Tally>();
+    var previousTallies = new HashMap<String,Tally>();
+    // A count before the range is context only. Its correction is already in opening stock.
     db.query("""
         SELECT product_id,expected_count,physical_count,actor_login,occurred_at FROM (
           SELECT product_id,expected_count,physical_count,actor_login,occurred_at,
                  ROW_NUMBER() OVER(PARTITION BY product_id ORDER BY occurred_at DESC,id DESC) AS rn
-          FROM kiosk_inventory_movements WHERE location_id=? AND kind='COUNT' AND occurred_at >= ? AND occurred_at < ?
+          FROM kiosk_inventory_movements WHERE location_id=? AND kind='COUNT' AND occurred_at < ?
         ) AS counts WHERE rn=1
         """, rs -> {
       int expected = rs.getInt("expected_count"), physical = rs.getInt("physical_count");
-      tallies.put(rs.getString("product_id"),new Tally(expected,physical,physical-expected,rs.getString("actor_login"),rs.getObject("occurred_at",OffsetDateTime.class)));
-    }, locationId,partial ? started : start,end);
+      var at = rs.getObject("occurred_at",OffsetDateTime.class);
+      var latest = at.isBefore(start) ? previousTallies : tallies;
+      latest.put(rs.getString("product_id"),new Tally(expected,physical,physical-expected,rs.getString("actor_login"),at));
+    }, locationId,end);
     var catalog = new LinkedHashMap<String,Map<String,Object>>();
     db.queryForList("""
         SELECT id,name,sku,product_role FROM products p WHERE p.available_at_all_locations OR EXISTS (
@@ -140,7 +144,7 @@ class InventoryReconciliationController {
       long actual = closing.getOrDefault(id,0L);
       rows.add(new Row(id,product.get("name").toString(),product.get("sku").toString(),initial,inward,sales,reversals,
           adjustments,expected,count,actual,actual-expected-count,countEvents.getOrDefault(id,0L),countVariances.getOrDefault(id,0L),tallies.get(id),
-          closing.containsKey(id) || opening.containsKey(id) || movements.containsKey(id)));
+          previousTallies.get(id),closing.containsKey(id) || opening.containsKey(id) || movements.containsKey(id)));
     }
     rows.sort(Comparator.<Row,Boolean>comparing(row -> !"CHILD".equals(
         catalog.getOrDefault(row.productId(),Map.of()).get("product_role")))

@@ -145,7 +145,7 @@ Back up the signing key securely and reuse it for each server instance. Database
 
 ## Super admin and admin accounts
 
-`super_admins` links the single super admin to an existing `app_users` account. Credentials remain in `app_users`, and `authenticated_users` exposes the effective role. V3 grants this assignment to the existing `suraj` admin without changing its password. An empty installation can bootstrap it with `ADMIN_USERNAME=suraj` and a strong `ADMIN_PASSWORD`. Repeated startup preserves the password.
+`super_admins` links exactly one super admin to an existing `app_users` account with role `ADMIN`. Credentials remain in `app_users`, and `authenticated_users` exposes the effective role. No username or account is auto-assigned. Set the super admin manually in PostgreSQL by inserting its existing `app_users` ID into `super_admins`. The assignment is fixed by the database and cannot be transferred through the application.
 
 Only a SUPER_ADMIN can use `GET /api/v1/admin/admins` and `POST /api/v1/admin/admins`. Creation accepts `login`, `name` and `password` and always produces a regular ADMIN with a BCrypt password hash. Listings omit all credentials. The super admin retains normal operational access. Other admins and promoters cannot call these management endpoints. Role changes take effect when the stored session renews.
 

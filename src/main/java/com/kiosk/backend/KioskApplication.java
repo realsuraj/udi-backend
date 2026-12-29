@@ -54,13 +54,6 @@ public class KioskApplication {
         throw new IllegalStateException("Set both ADMIN_USERNAME and an ADMIN_PASSWORD of at least 12 characters.");
       if (db.queryForObject("SELECT COUNT(*) FROM app_users WHERE LOWER(login)=LOWER(?)", Integer.class, adminLogin) == 0)
         db.update("INSERT INTO app_users(id,login,password_hash,role,display_name,promoter_id) VALUES(?,?,?,?,?,?)", UUID.randomUUID().toString(), adminLogin.trim(), encoder.encode(adminPassword), "ADMIN", "Administrator", null);
-      if ("suraj".equalsIgnoreCase(adminLogin.trim()))
-        db.update("""
-            INSERT INTO super_admins(user_id)
-            SELECT id FROM app_users WHERE LOWER(login)='suraj' AND role='ADMIN'
-              AND NOT EXISTS (SELECT 1 FROM super_admins)
-            ON CONFLICT DO NOTHING
-            """);
     }
   }; }
   @Bean TokenService tokenService(@Value("${kiosk.jwt-secret}") String secret,

@@ -134,6 +134,37 @@ class InventoryReconciliationTest {
         .andExpect(status().isBadRequest());
   }
 
+  @Test void mondayCountCarriesForwardWithoutRepeatingItsCorrectionOrLaterSales() throws Exception {
+    var monday = today.with(java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).minusWeeks(2);
+    var start = monday.atStartOfDay(zone).toOffsetDateTime();
+    db.update("UPDATE kiosk_inventory_tracking SET started_at=?", start.minusDays(1));
+    db.update("""
+        INSERT INTO kiosk_stock_history(product_id,location_id,observed_at,balance) VALUES
+        ('pack','kiosk',?,100),('pack','kiosk',?,90),('pack','kiosk',?,85),('pack','kiosk',?,83),('pack','kiosk',?,80)
+        """, start.minusHours(1), start, start.plusDays(5).plusHours(23), start.plusDays(6), start.plusWeeks(1).plusHours(10));
+    db.update("""
+        INSERT INTO kiosk_inventory_movements(product_id,location_id,occurred_at,kind,delta,expected_count,physical_count,actor_login)
+        VALUES ('pack','kiosk',?,'COUNT',-10,100,90,'staff'),('pack','kiosk',?,'COUNT',0,80,80,'staff')
+        """, start, start.plusWeeks(1).plusHours(11));
+    db.update("""
+        INSERT INTO kiosk_inventory_movements(product_id,location_id,occurred_at,kind,delta) VALUES
+        ('pack','kiosk',?,'SALE',-5),('pack','kiosk',?,'SALE',-2),('pack','kiosk',?,'SALE',-3)
+        """, start.plusDays(5).plusHours(23), start.plusDays(6), start.plusWeeks(1).plusHours(10));
+    mvc.perform(get(REPORT).param("from",monday.toString()).param("to",monday.plusDays(5).toString())
+        .param("locationId","kiosk").requestAttr("principal",OWNER))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.rows[0].latestTally.physical").value(90))
+        .andExpect(jsonPath("$.rows[0].salesOutward").value(5)).andExpect(jsonPath("$.rows[0].systemClosing").value(85))
+        .andExpect(jsonPath("$.rows[0].unexplainedDifference").value(0));
+    mvc.perform(get(REPORT).param("date",monday.plusWeeks(1).toString()).param("locationId","kiosk").requestAttr("principal",OWNER))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.rows[0].opening").value(83))
+        .andExpect(jsonPath("$.rows[0].salesOutward").value(3)).andExpect(jsonPath("$.rows[0].latestTally.physical").value(80))
+        .andExpect(jsonPath("$.rows[0].tallyAdjustment").value(0)).andExpect(jsonPath("$.rows[0].systemClosing").value(80));
+    mvc.perform(get(REPORT).param("date",monday.plusDays(5).toString()).param("locationId","kiosk").requestAttr("principal",OWNER))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.rows[0].previousTally.physical").value(90))
+        .andExpect(jsonPath("$.rows[0].latestTally").doesNotExist()).andExpect(jsonPath("$.rows[0].countEvents").value(0))
+        .andExpect(jsonPath("$.rows[0].tallyAdjustment").value(0)).andExpect(jsonPath("$.rows[0].unexplainedDifference").value(0));
+  }
+
   @Test void earlierSalesAreInformationalAndRespectKioskStatusAndIstBoundaries() throws Exception {
     var day = today.minusDays(1);
     var midnight = day.atStartOfDay(zone).withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime();

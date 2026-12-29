@@ -134,8 +134,15 @@ class AdminManagementController {
     String currentRole = current.get("role").toString();
     String role = Objects.toString(body.role(), currentRole);
     boolean roleChanged = !currentRole.equals(role);
-    if (roleChanged && !(MANAGER_ROLES.contains(currentRole) && MANAGER_ROLES.contains(role)) && !(AccessRoles.isFieldRole(currentRole) && AccessRoles.isFieldRole(role)))
-      throw invalid("Choose a role within the current account workspace.");
+    if (roleChanged) {
+      if ("SUPER_ADMIN".equals(role))
+        throw invalid("The super admin is fixed and cannot be transferred.");
+      if (!(MANAGER_ROLES.contains(currentRole) && MANAGER_ROLES.contains(role))
+          && !(AccessRoles.isFieldRole(currentRole) && AccessRoles.isFieldRole(role))
+          && !(("ADMIN".equals(currentRole) || "SUPER_ADMIN".equals(currentRole)) && "ADMIN".equals(role))) {
+        throw invalid("Choose a role within the current account workspace.");
+      }
+    }
     String login = validLogin(body.login());
     String name = validName(body.name());
     var before = Map.of("login", current.get("login"), "name", current.get("name"), "role", currentRole);
@@ -143,7 +150,7 @@ class AdminManagementController {
     if (!before.equals(after)) {
       try {
         database.update("UPDATE app_users SET login = ?, display_name = ?, role = ? WHERE id = ?",
-            login, name, roleChanged ? role : current.get("stored_role"), id);
+            login, name, "SUPER_ADMIN".equals(role) ? "ADMIN" : role, id);
       } catch (DuplicateKeyException conflict) {
         throw new ResponseStatusException(HttpStatus.CONFLICT, "This username already exists.");
       }

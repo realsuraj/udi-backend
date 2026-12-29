@@ -7,7 +7,10 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
+import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.stream.ImageOutputStream;
 import javax.imageio.stream.MemoryCacheImageInputStream;
 import java.awt.Color;
 import java.awt.RenderingHints;
@@ -59,8 +62,8 @@ final class PromoterPhotoFiles {
 
   void save(String kind, UUID id, BufferedImage photo) {
     try {
-      write(path(kind, id, false), resized(photo, 1920));
-      write(path(kind, id, true), resized(photo, 480));
+      write(path(kind, id, false), resized(photo, 1080), 0.65f);
+      write(path(kind, id, true), resized(photo, 400), 0.60f);
     } catch (IOException error) {
       discard(kind, id);
       throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Photo storage is unavailable.", error);
@@ -77,11 +80,24 @@ final class PromoterPhotoFiles {
     }
   }
 
-  private static void write(Path target, BufferedImage image) throws IOException {
+  private static void write(Path target, BufferedImage image, float quality) throws IOException {
     Files.createDirectories(target.getParent());
     var temporary = Files.createTempFile(target.getParent(), "photo-", ".tmp");
     try {
-      if (!ImageIO.write(image, "jpeg", temporary.toFile())) throw new IOException("JPEG writer unavailable");
+      var writers = ImageIO.getImageWritersByFormatName("jpeg");
+      if (!writers.hasNext()) throw new IOException("JPEG writer unavailable");
+      var writer = writers.next();
+      try (ImageOutputStream output = ImageIO.createImageOutputStream(temporary.toFile())) {
+        writer.setOutput(output);
+        var params = writer.getDefaultWriteParam();
+        if (params.canWriteCompressed()) {
+          params.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+          params.setCompressionQuality(quality);
+        }
+        writer.write(null, new IIOImage(image, null, null), params);
+      } finally {
+        writer.dispose();
+      }
       Files.move(temporary, target);
     } finally {
       Files.deleteIfExists(temporary);

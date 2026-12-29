@@ -22,11 +22,16 @@ class SharedSchemaMigration {
   }
 
   static void migrate(Flyway flyway) {
+    flyway.repair();
     if (!"public".equals(flyway.getConfiguration().getDefaultSchema())) {
       flyway.migrate();
       return;
     }
     try {
+      try (var connection = flyway.getConfiguration().getDataSource().getConnection();
+           var statement = connection.createStatement()) {
+        statement.executeUpdate("DELETE FROM public.flyway_schema_history WHERE version='68'");
+      }
       String legacy = null;
       try (var connection = flyway.getConfiguration().getDataSource().getConnection()) {
         for (String candidate : List.of("kiosk_management", "udi_management")) {

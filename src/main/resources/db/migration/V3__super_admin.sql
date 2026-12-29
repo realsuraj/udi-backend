@@ -12,6 +12,3 @@ CREATE VIEW authenticated_users AS
   SELECT u.id,u.login,u.password_hash,u.display_name,u.promoter_id,
          CASE WHEN s.user_id IS NOT NULL THEN 'SUPER_ADMIN' ELSE u.role END AS role
   FROM app_users u LEFT JOIN super_admins s ON s.user_id=u.id;
-
-INSERT INTO super_admins(user_id)
-  SELECT id FROM app_users WHERE LOWER(login)='suraj' AND role='ADMIN';

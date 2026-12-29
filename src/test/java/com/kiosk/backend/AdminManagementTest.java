@@ -38,6 +38,7 @@ class AdminManagementTest {
     db.update("INSERT INTO promoters(id,employee_code,name) VALUES('promoter','EMP','Promoter')");
     db.update("INSERT INTO app_users(id,login,password_hash,role,display_name,promoter_id) VALUES('promoter-user','EMP',?,'PROMOTER','Promoter','promoter')",encoder.encode(PASSWORD));
     new ResourceDatabasePopulator(new ClassPathResource("db/migration/V3__super_admin.sql"),new ClassPathResource("db/migration/V4__attendance_assignment_snapshots.sql")).execute(source);
+    db.update("INSERT INTO super_admins(user_id) VALUES('owner')");
     TestDatabaseSchema.populateAttendanceDays(source);
     TestDatabaseSchema.populateInventoryAudit(source);
     new ResourceDatabasePopulator(new ClassPathResource("db/migration/V29__manager_roles.sql"),
@@ -74,7 +75,7 @@ class AdminManagementTest {
         .andExpect(status().isBadRequest());
   }
 
-  @Test void migrationPromotesSurajWithoutChangingCredentialsAndEnforcesOneOwner() {
+  @Test void superAdminAssignmentDoesNotChangeCredentialsAndEnforcesOneOwner() {
     assertEquals(originalPasswordHash,db.queryForObject("SELECT password_hash FROM app_users WHERE id='owner'",String.class));
     assertEquals("SUPER_ADMIN",db.queryForObject("SELECT role FROM authenticated_users WHERE id='owner'",String.class));
     assertEquals("ADMIN",db.queryForObject("SELECT role FROM authenticated_users WHERE id='operator'",String.class));
@@ -219,15 +220,23 @@ class AdminManagementTest {
     }
   }
 
-  @Test void configuredSurajBootstrapCreatesTheOwnerOnceWithoutResettingCredentials() throws Exception {
+  @Test void configuredBootstrapDoesNotAssignSuperAdminAutomatically() throws Exception {
     db.update("DELETE FROM super_admins");
-    db.update("DELETE FROM app_users WHERE id='owner'");
-    var setup=new KioskApplication().initializeAdmin(db,encoder,"suraj",PASSWORD);
+    var setup=new KioskApplication().initializeAdmin(db,encoder,"kiosk-admin",PASSWORD);
     setup.run();
-    var before=db.queryForObject("SELECT password_hash FROM app_users WHERE login='suraj'",String.class);
     setup.run();
-    assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM super_admins",Integer.class));
-    assertEquals("SUPER_ADMIN",db.queryForObject("SELECT role FROM authenticated_users WHERE login='suraj'",String.class));
-    assertEquals(before,db.queryForObject("SELECT password_hash FROM app_users WHERE login='suraj'",String.class));
+    assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM super_admins",Integer.class));
+    assertEquals("ADMIN",db.queryForObject("SELECT role FROM authenticated_users WHERE login='kiosk-admin'",String.class));
+  }
+
+  @Test void superAdminRoleCannotBeTransferred() throws Exception {
+    String owner=bearer("suraj");
+    mvc.perform(patch("/api/v1/admin/admins/operator")
+        .header("Authorization",owner)
+        .contentType(MediaType.APPLICATION_JSON)
+        .content(mapper.writeValueAsString(Map.of("login","operator","name","Operator","role","SUPER_ADMIN"))))
+        .andExpect(status().isBadRequest());
+    assertEquals("suraj",db.queryForObject(
+        "SELECT u.login FROM super_admins s JOIN app_users u ON u.id=s.user_id",String.class));
   }
 }
