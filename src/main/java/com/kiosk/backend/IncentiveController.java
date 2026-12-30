@@ -191,4 +191,52 @@ class IncentiveController {
     String promoterId=require(request,"PROMOTER").promoterId();
     return db.queryForList("SELECT * FROM pick_and_mix.incentive_progress WHERE promoter_id=? AND NOT completed ORDER BY incentive_type,incentive_name",promoterId);
   }
+
+  @GetMapping("/promoter/incentives/summary")
+  Map<String,Object> promoterSummary(HttpServletRequest request) {
+    String promoterId=require(request,"PROMOTER").promoterId();
+    var totalObj=db.queryForObject(
+        "SELECT COALESCE(SUM(earned_amount),0) FROM pick_and_mix.incentive_progress WHERE promoter_id=?",
+        java.math.BigDecimal.class,promoterId);
+    double total=totalObj==null?0:totalObj.doubleValue();
+    double today=0;
+    var active=db.queryForList(
+        "SELECT p.*, r.incentive_type AS rule_type FROM pick_and_mix.incentive_progress p " +
+        "JOIN pick_and_mix.incentive_assignments a ON a.id=p.assignment_id " +
+        "JOIN pick_and_mix.incentive_rules r ON r.id=a.incentive_id " +
+        "WHERE p.promoter_id=? AND NOT p.completed",
+        promoterId);
+    for (var row : active) {
+      String type=String.valueOf(row.get("incentive_type"));
+      Object start=row.get("period_start");
+      Object end=row.get("period_end");
+      double earned=row.get("earned_amount") instanceof Number n?n.doubleValue():0;
+      if ("DAILY_TARGET".equals(type) || (start!=null && start.equals(end))) {
+        today+=earned;
+      } else if ("PER_PACKET".equals(type)) {
+        double rate=row.get("rate_per_packet") instanceof Number n?n.doubleValue():0;
+        String productId=row.get("product_id")==null?null:String.valueOf(row.get("product_id"));
+        String assignmentId=String.valueOf(row.get("assignment_id"));
+        var qtyObj=db.queryForObject("""
+            SELECT COALESCE(SUM(i.quantity),0)
+            FROM pick_and_mix.sales s
+            JOIN pick_and_mix.sale_items i ON i.sale_id=s.id
+            JOIN pick_and_mix.incentive_assignments a ON a.id=?
+            JOIN pick_and_mix.incentive_rules r ON r.id=a.incentive_id
+            WHERE s.promoter_id=? AND s.status='CONFIRMED' AND s.deleted_at IS NULL
+              AND s.created_at >= (((CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date)::timestamp AT TIME ZONE 'Asia/Kolkata' AT TIME ZONE 'UTC')
+              AND s.created_at < ((((CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date + 1)::timestamp) AT TIME ZONE 'Asia/Kolkata' AT TIME ZONE 'UTC')
+              AND (?::text IS NULL OR i.product_id=?)
+              AND NOT EXISTS (
+                SELECT 1 FROM pick_and_mix.incentive_rule_pauses pause
+                WHERE pause.incentive_id=r.id AND s.created_at>=pause.paused_at
+                  AND (pause.resumed_at IS NULL OR s.created_at<pause.resumed_at)
+              )
+            """,java.math.BigDecimal.class,assignmentId,promoterId,productId,productId);
+        today+=(qtyObj==null?0:qtyObj.doubleValue())*rate;
+      }
+    }
+    double previous=Math.max(0,total-today);
+    return Map.of("total",total,"today",today,"previous",previous);
+  }
 }
