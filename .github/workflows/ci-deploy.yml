@@ -17,12 +17,31 @@ jobs:
   check:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: udi_test
+          POSTGRES_PASSWORD: disposable-ci-only
+          POSTGRES_DB: postgres
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U udi_test -d postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Run Java tests
-        run: docker run --rm -v "$PWD:/workspace" -w /workspace maven:3.9-eclipse-temurin-17 mvn -s .mvn/ci-settings.xml -B -ntp test
+      - name: Verify modules and PostgreSQL migrations
+        env:
+          KIOSK_RESTORE_TEST_JDBC_URL: jdbc:postgresql://127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
+          KIOSK_RESTORE_TEST_DB_USER: udi_test
+          KIOSK_RESTORE_TEST_DB_PASSWORD: disposable-ci-only
+        run: |
+          docker run --rm --network host -v "$PWD:/workspace" -w /workspace \
+            -e KIOSK_RESTORE_TEST_JDBC_URL -e KIOSK_RESTORE_TEST_DB_USER -e KIOSK_RESTORE_TEST_DB_PASSWORD \
+            maven:3.9-eclipse-temurin-17 mvn -s .mvn/ci-settings.xml -B -ntp -Dkiosk.finance.postgres.test=true verify
       - name: Validate deployment configuration
         env:
           UDI_IMAGE: udi-backend:check

@@ -2,7 +2,12 @@ FROM maven:3.9-eclipse-temurin-17 AS build
 WORKDIR /src
 COPY pom.xml .
 COPY .mvn/ci-settings.xml .mvn/ci-settings.xml
-COPY src ./src
+COPY udi-shared ./udi-shared
+COPY udi-platform ./udi-platform
+COPY udi-pick-and-mix ./udi-pick-and-mix
+COPY udi-finance ./udi-finance
+COPY udi-tnv-tracker ./udi-tnv-tracker
+COPY udi-bootstrap ./udi-bootstrap
 RUN --mount=type=cache,target=/root/.m2 mvn -s .mvn/ci-settings.xml -B -ntp package -DskipTests
 
 FROM debian:trixie-slim
@@ -10,7 +15,7 @@ WORKDIR /app
 ENV PROMOTER_IMAGES_DIR=/var/lib/udi/images
 ENV JWT_SECRET_FILE=/var/lib/udi/state/jwt-secret
 ENV KIOSK_WEB_BACKUP_DIR=/var/lib/udi/state/web-backup
-COPY --from=build /src/target/kiosk-backend-1.0.0.jar /app/udi-backend.jar
+COPY --from=build /src/udi-bootstrap/target/kiosk-backend-1.0.0.jar /app/udi-backend.jar
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl openjdk-21-jre-headless postgresql-client-17 \
     && rm -rf /var/lib/apt/lists/* \
