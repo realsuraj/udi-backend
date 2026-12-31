@@ -40,6 +40,7 @@ class FieldTrackerTest {
     db.execute("ALTER SCHEMA field_ops RENAME TO tnv_trackers");
     new ResourceDatabasePopulator(new ClassPathResource("db/migration/V67__cascade_brand_master_renames.sql")).execute(source);
     new ResourceDatabasePopulator(new ClassPathResource("db/migration/V68__tnv_account_requests.sql")).execute(source);
+    new ResourceDatabasePopulator(new ClassPathResource("db/migration/V69__tracker_upload_receipts.sql")).execute(source);
     prepare(db);
   }
 
@@ -182,6 +183,21 @@ class FieldTrackerTest {
           .andExpect(jsonPath("$.status").value("APPROVED"));
       Assertions.assertNotNull(sessions.login("new"+role,"test-password",role).get("accessToken"));
     }
+  }
+
+  @Test void mobileRetriesApplyOncePerAccount() throws Exception {
+    String url=path+"travel?mobile=true&operationId="+UUID.randomUUID();
+    for (String token : new String[]{asm,asm,ho,ho}) {
+      mvc.perform(multipart(url).file(data(travel)).header("Authorization",token))
+          .andExpect(status().isOk()).andExpect(jsonPath("$.serial").value(token.equals(asm) ? 1 : 2));
+    }
+    String update=path+"travel?mobile=true&operationId="+UUID.randomUUID();
+    String edit=travel.replace("{","{\"serial\":1,\"revision\":1,");
+    for (int i=0;i<2;i++) mvc.perform(multipart(update).file(data(edit)).header("Authorization",asm)).andExpect(status().isOk());
+    String remove=path+"travel/1?revision=2&mobile=true&operationId="+UUID.randomUUID();
+    for (int i=0;i<2;i++) mvc.perform(delete(remove).header("Authorization",asm)).andExpect(status().isNoContent());
+    mvc.perform(get(path+"travel?mobile=true&year=2026").header("Authorization",asm))
+        .andExpect(jsonPath("$.rows.length()").value(0));
   }
 
   @Test void mobileFieldAccountsPlanOnlyForThemselves() throws Exception {

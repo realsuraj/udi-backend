@@ -55,8 +55,8 @@ class FieldTrackerController {
 
   @DeleteMapping("/{serial}")
   ResponseEntity<Void> delete(HttpServletRequest request,@PathVariable String tracker,@PathVariable int serial,
-                              @RequestParam int revision) {
-    trackerService.delete((Principal) request.getAttribute("principal"), tracker, serial, revision, personal(request));
+                              @RequestParam int revision, @RequestParam(required=false) UUID operationId) {
+    trackerService.delete((Principal) request.getAttribute("principal"), tracker, serial, revision, personal(request), operationId);
     return ResponseEntity.noContent().build();
   }
 
@@ -68,8 +68,8 @@ class FieldTrackerController {
 
   @PostMapping(consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
   Map<String,Integer> save(HttpServletRequest request,@PathVariable String tracker,
-      @RequestPart("activity") Activity input,@RequestPart(value="photo",required=false) MultipartFile photo) {
-    return trackerService.save((Principal) request.getAttribute("principal"), tracker, input, photo == null ? null : () -> jpeg(photo), personal(request));
+      @RequestParam(required=false) UUID operationId, @RequestPart("activity") Activity input,@RequestPart(value="photo",required=false) MultipartFile photo) {
+    return trackerService.save((Principal) request.getAttribute("principal"), tracker, input, photo == null ? null : () -> jpeg(photo), personal(request), operationId);
   }
 
   private byte[] jpeg(MultipartFile photo) {

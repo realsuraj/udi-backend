@@ -126,15 +126,17 @@ class TrackerService implements TrackerUseCase {
 
   @Transactional
   @Override
-  public void delete(Principal request, String tracker, int serial, int revision, boolean personal) {
+  public void delete(Principal request, String tracker, int serial, int revision, boolean personal, UUID operationId) {
     var actor=authorize(request,tracker);
     boolean owner = "SUPER_ADMIN".equals(actor.role());
     boolean assignedEditor = AccessRoles.ASM.equals(actor.role()) ||
         (AccessRoles.BRAND_MANAGER.equals(actor.role()) && "visibility".equals(tracker));
     if (!personal && !owner && !assignedEditor)
       throw new ResponseStatusException(HttpStatus.FORBIDDEN,"You cannot delete tracker records.");
+    if (operationId != null && records.lockUpload(actor.id(),tracker,operationId) != null) return;
     int changed=records.delete(actor, tracker, serial, revision, scope(personal, owner));
     if (changed!=1) throw new ResponseStatusException(HttpStatus.CONFLICT,"Activity changed or already removed. Refresh and try again.");
+    if (operationId != null) records.acknowledge(actor.id(),tracker,operationId,serial);
   }
 
   private Scope scope(boolean personal, boolean unrestricted) {
@@ -152,12 +154,16 @@ class TrackerService implements TrackerUseCase {
 
   @Transactional
   @Override
-  public Map<String,Integer> save(Principal request, String tracker, Activity input, PhotoSource photo, boolean personal) {
+  public Map<String,Integer> save(Principal request, String tracker, Activity input, PhotoSource photo, boolean personal, UUID operationId) {
     var actor = authorize(request,tracker);
     boolean admin = AccessRoles.canManageField(actor.role()), travel = tracker.equals("travel");
     if (!(personal || admin || AccessRoles.ASM.equals(actor.role())
         || (AccessRoles.BRAND_MANAGER.equals(actor.role()) && !travel)))
       throw new ResponseStatusException(HttpStatus.FORBIDDEN,"You can view tracker records but cannot edit them.");
+    if (operationId != null) {
+      var saved = records.lockUpload(actor.id(),tracker,operationId);
+      if (saved != null) return Map.of("serial", saved);
+    }
     try {
       ActivityRules.validate(travel, input.status(), input.start(), input.end());
     } catch (IllegalArgumentException invalidActivity) {
@@ -220,6 +226,7 @@ class TrackerService implements TrackerUseCase {
       int changed = records.update(new ActivityWrite(tracker, serial, asmId, name, city, input, purpose, brand, store, display, location, allocatedBy, jpeg, actor, channel, zone, scope(personal, admin), travel));
       if (changed != 1) throw new ResponseStatusException(HttpStatus.CONFLICT,"Activity changed or unavailable. Refresh and try again.");
     }
+    if (operationId != null) records.acknowledge(actor.id(),tracker,operationId,serial);
     return Map.of("serial",serial);
   }
 
