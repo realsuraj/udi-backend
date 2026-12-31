@@ -200,6 +200,11 @@ class FieldTrackerTest {
     mvc.perform(multipart(url).file(data(edit)).header("Authorization",ho)).andExpect(status().isConflict());
     mvc.perform(delete(path+"travel/1?mobile=true&revision=1").header("Authorization",ho)).andExpect(status().isConflict());
     mvc.perform(multipart(url).file(data(edit)).header("Authorization",brandManager)).andExpect(status().isOk());
+    String hoEdit=travel.replace("{","{\"serial\":2,\"revision\":1,\"asmId\":\"ho\",").replace("Planned","Completed");
+    mvc.perform(multipart(path+"travel").file(data(hoEdit)).header("Authorization",admin)).andExpect(status().isOk());
+    mvc.perform(get(path+"travel?year=2026").header("Authorization",admin))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.rows[1].asmId").value("ho"))
+        .andExpect(jsonPath("$.rows[1].status").value("Completed"));
   }
 
   @Test void scopedRecordsOverlapBothYearsAndRejectStaleChanges() throws Exception {
@@ -258,6 +263,9 @@ class FieldTrackerTest {
     mvc.perform(get(url+"/1/photo?mobile=true").header("Authorization",ho)).andExpect(status().isNotFound());
     mvc.perform(get(url+"/1/photo?mobile=true").header("Authorization",brandManager)).andExpect(status().isOk());
     mvc.perform(get(url+"/1/photo").header("Authorization",ho)).andExpect(status().isOk());
+    String bmEdit=row.replace("{","{\"serial\":1,\"revision\":1,\"asmId\":\"brand-manager\",")
+        .replace("Planned","Live");
+    mvc.perform(multipart(url).file(data(bmEdit)).header("Authorization",admin)).andExpect(status().isOk());
   }
 
   @Test void storePhotosAreProtectedAndRemainOnEdit() throws Exception {

@@ -108,7 +108,7 @@ class JdbcTrackerRepository implements TrackerRepository {
 
   @Override
   public List<String> asmNames(String asmId) {
-    return db.queryForList("SELECT display_name FROM app_users WHERE id=? AND role='ASM'",String.class,asmId);
+    return db.queryForList("SELECT display_name FROM app_users WHERE id=? AND role IN ('ASM','HO','BRAND_MANAGER')",String.class,asmId);
   }
 
   @Override
