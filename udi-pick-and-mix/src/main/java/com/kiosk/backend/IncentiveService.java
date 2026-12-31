@@ -60,9 +60,26 @@ class IncentiveService implements IncentiveUseCase {
         """),
       "earnings",db.queryForList("""
         SELECT v.*,p.name AS promoter_name,coalesce(e.payment_status,'IN_PROGRESS') AS payment_status,
-          coalesce(e.earned_amount,v.earned_amount) AS settled_amount
+          coalesce(e.earned_amount,v.earned_amount) AS settled_amount,
+          CASE WHEN v.incentive_type='PER_PACKET' AND d.today BETWEEN v.period_start AND v.period_end
+            AND d.today BETWEEN greatest(a.assigned_from,r.start_date)
+              AND least(coalesce(a.assigned_to,'infinity'::date),coalesce(r.end_date,'infinity'::date))
+          THEN (
+            SELECT coalesce(sum(i.quantity),0)
+            FROM pick_and_mix.sales s JOIN pick_and_mix.sale_items i ON i.sale_id=s.id
+            WHERE s.promoter_id=v.promoter_id AND s.status='CONFIRMED' AND s.deleted_at IS NULL
+              AND s.created_at >= (d.today::timestamp AT TIME ZONE 'Asia/Kolkata' AT TIME ZONE 'UTC')
+              AND s.created_at < ((d.today+1)::timestamp AT TIME ZONE 'Asia/Kolkata' AT TIME ZONE 'UTC')
+              AND (v.product_id IS NULL OR i.product_id=v.product_id)
+              AND NOT EXISTS (SELECT 1 FROM pick_and_mix.incentive_rule_pauses pause
+                WHERE pause.incentive_id=r.id AND s.created_at>=pause.paused_at
+                  AND (pause.resumed_at IS NULL OR s.created_at<pause.resumed_at))
+          ) END AS today_quantity
         FROM pick_and_mix.incentive_progress v JOIN pick_and_mix.promoters p ON p.id=v.promoter_id
         LEFT JOIN pick_and_mix.incentive_earnings e USING(assignment_id,period_start)
+        JOIN pick_and_mix.incentive_assignments a ON a.id=v.assignment_id
+        JOIN pick_and_mix.incentive_rules r ON r.id=a.incentive_id
+        CROSS JOIN (SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date AS today) d
         ORDER BY v.period_start DESC,p.name,v.incentive_name
         """));
   }

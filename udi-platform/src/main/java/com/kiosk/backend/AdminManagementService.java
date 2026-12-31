@@ -153,6 +153,87 @@ class AdminManagementService implements AdminManagementUseCase {
     return Map.of("id", id, "login", login, "name", name, "role", role);
   }
 
+  @Override
+  @Transactional
+  public Map<String,String> requestFieldAccount(FieldRequest input) {
+    String login = validLogin(input.login());
+    String name = validName(input.name());
+    if (!AccessRoles.isFieldRole(input.role())) throw invalid("Choose a TNV role.");
+    String password = Objects.toString(input.password(), "");
+    if (password.isBlank() || password.length() < 12 || password.getBytes(StandardCharsets.UTF_8).length > 72)
+      throw invalid("Use at least 12 characters and at most 72 bytes.");
+    if (!password.equals(input.confirmPassword())) throw invalid("Passwords do not match.");
+    String hash = encoder.encode(password);
+    boolean auto = database.queryForObject(
+        "SELECT auto_approve FROM tnv_trackers.account_policy WHERE id=1 FOR UPDATE", Boolean.class);
+    if (database.queryForObject("SELECT count(*) FROM app_users WHERE lower(login)=lower(?)", Integer.class,login)>0)
+      throw unavailable();
+    String id = UUID.randomUUID().toString();
+    try {
+      database.update("""
+          INSERT INTO tnv_trackers.account_requests(id,login,pending_login,display_name,role,password_hash,status)
+          VALUES (?,?,?,?,?,?,'PENDING')
+          """, id,login,login.toLowerCase(Locale.ROOT),name,input.role(),hash);
+    } catch (DuplicateKeyException duplicate) {
+      throw unavailable();
+    }
+    if (auto) resolveRequest(id, "AUTO_APPROVED", null);
+    return Map.of("status", auto ? "APPROVED" : "PENDING");
+  }
+
+  private ResponseStatusException unavailable() {
+    return new ResponseStatusException(HttpStatus.CONFLICT,"Username already registered or awaiting approval.");
+  }
+
+  @Override
+  public Map<String,Object> fieldRequests(Principal actor) {
+    requireSuperAdmin(actor);
+    return Map.of("autoApprove",database.queryForObject(
+        "SELECT auto_approve FROM tnv_trackers.account_policy WHERE id=1", Boolean.class),
+        "requests",database.queryForList("""
+          SELECT id,login,display_name AS name,role,status,requested_at
+          FROM tnv_trackers.account_requests
+          ORDER BY CASE WHEN status='PENDING' THEN 0 ELSE 1 END, requested_at DESC
+          """));
+  }
+
+  @Override
+  @Transactional
+  public void fieldPolicy(Principal actor, boolean enabled) {
+    requireSuperAdmin(actor);
+    database.update("UPDATE tnv_trackers.account_policy SET auto_approve=?,changed_by=? WHERE id=1",enabled,actor.id());
+  }
+
+  @Override
+  @Transactional
+  public void decideFieldRequest(Principal actor, String id, boolean approve) {
+    requireSuperAdmin(actor);
+    resolveRequest(id, approve ? "APPROVED" : "REJECTED", actor.id());
+  }
+
+  private void resolveRequest(String id, String status, String actorId) {
+    var pending = database.queryForList("""
+        SELECT login,display_name,role,password_hash FROM tnv_trackers.account_requests
+        WHERE id=? AND status='PENDING' FOR UPDATE
+        """,id);
+    if (pending.isEmpty())
+      throw new ResponseStatusException(HttpStatus.CONFLICT,"Request is no longer pending.");
+    var row = pending.get(0);
+    if (!status.equals("REJECTED")) {
+      try {
+        database.update("""
+            INSERT INTO app_users(id,login,display_name,role,password_hash) VALUES(?,?,?,?,?)
+            """, id,row.get("login"),row.get("display_name"),row.get("role"),row.get("password_hash"));
+      } catch (DuplicateKeyException duplicate) {
+        throw unavailable();
+      }
+    }
+    database.update("""
+        UPDATE tnv_trackers.account_requests SET status=?,decided_by=?,decided_at=CURRENT_TIMESTAMP,
+          password_hash=NULL,pending_login=NULL WHERE id=?
+        """,status,actorId,id);
+  }
+
   private static String validLogin(String value) {
     String login = Objects.toString(value, "").trim();
     if (login.length() > 120 || !login.matches("[A-Za-z0-9][A-Za-z0-9._@-]*"))

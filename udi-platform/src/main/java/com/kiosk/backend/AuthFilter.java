@@ -14,6 +14,7 @@ class AuthFilter extends OncePerRequestFilter {
     String path = request.getRequestURI();
     boolean get = "GET".equals(request.getMethod());
     return !path.startsWith("/api/v1/") || path.matches("/api/v1/auth/(admin/)?(login|refresh|logout)")
+        || ("POST".equals(request.getMethod()) && "/api/v1/auth/tnv-account-requests".equals(path))
         || "OPTIONS".equals(request.getMethod())
         || (get && (path.matches("/api/v1/auth/admin/backup-download/[a-f0-9-]{36}")
             || SessionRoutes.FINANCE_EXPORT.equals(path) || UploadedBackupController.DOWNLOAD_PATH.equals(path) || UploadedBackupController.SAFETY_DOWNLOAD_PATH.equals(path)))

@@ -39,12 +39,16 @@ class FieldTrackerTest {
     var db = new JdbcTemplate(source);
     db.execute("ALTER SCHEMA field_ops RENAME TO tnv_trackers");
     new ResourceDatabasePopulator(new ClassPathResource("db/migration/V67__cascade_brand_master_renames.sql")).execute(source);
+    new ResourceDatabasePopulator(new ClassPathResource("db/migration/V68__tnv_account_requests.sql")).execute(source);
     prepare(db);
   }
+
+  private TokenService sessions;
 
   private void prepare(JdbcTemplate db) {
     var encoder=new BCryptPasswordEncoder(4);
     var tokens=new TokenService("tracker-tests-stable-signing-key-32-characters",db,encoder);
+    sessions=tokens;
     var hash=encoder.encode("test-password");
     for (var id : new String[]{"owner","admin","one","two","finance","brand-manager","ho"})
       db.update("INSERT INTO app_users(id,login,password_hash,role,display_name) VALUES(?,?,?,?,?)",
@@ -61,8 +65,9 @@ class FieldTrackerTest {
       Assertions.assertNotNull(tokens.login(account,"test-password","EMPLOYEE").get("accessToken"));
     Assertions.assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> tokens.login("finance","test-password","EMPLOYEE"));
     Assertions.assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> tokens.login("brand-manager","test-password","ASM"));
-    mvc=MockMvcBuilders.standaloneSetup(new FieldTrackerController(new TrackerService(new JdbcTrackerRepository(db)),new PromoterPhotoFiles(".")),
-        new AdminManagementController(new AdminManagementService(db,encoder,org.mockito.Mockito.mock(AuditEvents.class),tokens)))
+    var management=new AdminManagementService(db,encoder,org.mockito.Mockito.mock(AuditEvents.class),tokens);
+    mvc=MockMvcBuilders.standaloneSetup(new TnvAccountController(management),new FieldTrackerController(new TrackerService(new JdbcTrackerRepository(db)),new PromoterPhotoFiles(".")),
+        new AdminManagementController(management))
         .addFilters(new AuthFilter(tokens)).build();
   }
 
@@ -137,6 +142,46 @@ class FieldTrackerTest {
       .content("{\"password\":\"new-mobile-password\"}")).andExpect(status().isNoContent());
     mvc.perform(get(path+"visibility").param("year","2026").header("Authorization",brandManager))
       .andExpect(status().isUnauthorized());
+  }
+
+  @Test void fieldRegistration() throws Exception {
+    String submit="/api/v1/auth/tnv-account-requests", queue="/api/v1/admin/tnv-account-requests";
+    String body="""
+        {"name":"Test User","login":"candidate","role":"ASM","password":"test-password","confirmPassword":"test-password"}
+        """;
+    mvc.perform(post(submit).contentType("application/json").content(body.replace("ASM","ADMIN"))).andExpect(status().isBadRequest());
+    mvc.perform(post(submit).contentType("application/json").content(body.replaceFirst("test-password","wrong-password"))).andExpect(status().isBadRequest());
+    mvc.perform(post(submit).contentType("application/json").content(body)).andExpect(jsonPath("$.status").value("PENDING"));
+    mvc.perform(post(submit).contentType("application/json").content(body.replace("candidate","CANDIDATE"))).andExpect(status().isConflict());
+    Assertions.assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> sessions.login("candidate","test-password","EMPLOYEE"));
+    mvc.perform(get(queue)).andExpect(status().isUnauthorized());
+    mvc.perform(get(queue).header("Authorization",ho)).andExpect(status().isForbidden());
+    var response=mvc.perform(get(queue).header("Authorization",owner)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.autoApprove").value(false)).andExpect(jsonPath("$.requests[0].password_hash").doesNotExist())
+        .andReturn().getResponse().getContentAsString();
+    String id=new com.fasterxml.jackson.databind.ObjectMapper().readTree(response).at("/requests/0/id").asText();
+    String action=queue+"/"+id+"/approve";
+    mvc.perform(post(action).header("Authorization",admin)).andExpect(status().isForbidden());
+    mvc.perform(post(action).header("Authorization",owner)).andExpect(status().isOk());
+    mvc.perform(post(action).header("Authorization",owner)).andExpect(status().isConflict());
+    Assertions.assertNotNull(sessions.login("candidate","test-password","EMPLOYEE").get("accessToken"));
+    String retry=body.replace("candidate","retry");
+    mvc.perform(post(submit).contentType("application/json").content(retry)).andExpect(jsonPath("$.status").value("PENDING"));
+    String json=mvc.perform(get(queue).header("Authorization",owner)).andReturn().getResponse().getContentAsString();
+    String pending=new com.fasterxml.jackson.databind.ObjectMapper().readTree(json).at("/requests/0/id").asText();
+    mvc.perform(post(queue+"/"+pending+"/reject").header("Authorization",owner)).andExpect(status().isOk());
+    Assertions.assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> sessions.login("retry","test-password","EMPLOYEE"));
+    mvc.perform(post(submit).contentType("application/json").content(retry)).andExpect(jsonPath("$.status").value("PENDING"));
+    mvc.perform(put(queue+"/policy").header("Authorization",admin).contentType("application/json")
+        .content("{\"autoApprove\":true}")).andExpect(status().isForbidden());
+    mvc.perform(put(queue+"/policy").header("Authorization",owner).contentType("application/json")
+        .content("{\"autoApprove\":true}")).andExpect(status().isOk());
+    Assertions.assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> sessions.login("retry","test-password","EMPLOYEE"));
+    for (String role : new String[]{"HO","BRAND_MANAGER"}) {
+      mvc.perform(post(submit).contentType("application/json").content(body.replace("candidate","new"+role).replace("ASM",role)))
+          .andExpect(jsonPath("$.status").value("APPROVED"));
+      Assertions.assertNotNull(sessions.login("new"+role,"test-password",role).get("accessToken"));
+    }
   }
 
   @Test void mobileFieldAccountsPlanOnlyForThemselves() throws Exception {
