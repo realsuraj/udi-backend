@@ -1,0 +1,51 @@
+package com.kiosk.backend;
+
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+
+@Service
+class CategoryMasterService implements CategoryUseCase {
+  private final JdbcTemplate database;
+
+  CategoryMasterService(JdbcTemplate database) { this.database = database; }
+
+  @Override
+  public List<Map<String, Object>> list() {
+    return database.queryForList("SELECT id,name FROM product_categories ORDER BY LOWER(name),id");
+  }
+
+  @Transactional
+  @Override
+  public Map<String, Object> create(String value) {
+    String name = normalize(value);
+    if (name.isBlank() || name.length() > 120) throw invalid("Category name is required and must be 120 characters or fewer.");
+    var existing = database.queryForList("SELECT id,name FROM product_categories WHERE LOWER(name)=LOWER(?)", name);
+    if (!existing.isEmpty()) throw new ResponseStatusException(HttpStatus.CONFLICT, "This category already exists. Select it from the dropdown.");
+    String id = UUID.randomUUID().toString();
+    try {
+      database.update("INSERT INTO product_categories(id,name) VALUES(?,?)", id, name);
+    } catch (DuplicateKeyException error) {
+      throw new ResponseStatusException(HttpStatus.CONFLICT, "This category already exists. Select it from the dropdown.");
+    }
+    return Map.of("id", id, "name", name);
+  }
+
+  @Override
+  public Map<String, Object> resolve(Object categoryId) {
+    var found = database.queryForList("SELECT id,name FROM product_categories WHERE id=?", categoryId.toString().trim());
+    if (found.isEmpty()) throw invalid("Select an existing category.");
+    return found.get(0);
+  }
+
+  private static String normalize(String value) { return Objects.toString(value, "").trim().replaceAll("\\s+", " "); }
+  private static ResponseStatusException invalid(String message) { return new ResponseStatusException(HttpStatus.BAD_REQUEST, message); }
+}

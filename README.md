@@ -4,6 +4,10 @@ See the [backend deployment guide](deploy/README.md) for this repository’s Git
 
 Spring Boot 3 service for the Flutter promoter app and React kiosk admin. Java 17 or newer and PostgreSQL 14+ are required. The Maven Wrapper downloads and runs the project's pinned Maven version automatically.
 
+## Architecture
+
+The backend builds one Spring Boot application from three Maven business modules. See [Architecture](ARCHITECTURE.md) for module ownership, dependency rules, and verification commands.
+
 ## Create the database
 
 Create the database and application user in PostgreSQL:
@@ -14,7 +18,7 @@ CREATE USER kiosk_app;
 CREATE DATABASE kiosk OWNER kiosk_app;
 ```
 
-Flyway initializes an empty PostgreSQL database from `src/main/resources/db/migration/V1__kiosk.sql`. New changes belong in additional numbered migrations. The application does not seed business records or reset existing accounts. Set `DATABASE_PASSWORD` to the password assigned above. A signing key is generated once in `~/.kiosk/jwt-secret` and reused on restart. Set `JWT_SECRET_FILE` to choose another persistent path, or provide a fixed `JWT_SECRET` of at least 32 characters. On the first start, set `ADMIN_USERNAME` and `ADMIN_PASSWORD` (at least 12 characters) to create the initial administrator.
+Flyway initializes an empty PostgreSQL database from `udi-bootstrap/src/main/resources/db/migration/V1__kiosk.sql`. New changes belong in additional numbered migrations. The application does not seed business records or reset existing accounts. Set `DATABASE_PASSWORD` to the password assigned above. A signing key is generated once in `~/.kiosk/jwt-secret` and reused on restart. Set `JWT_SECRET_FILE` to choose another persistent path, or provide a fixed `JWT_SECRET` of at least 32 characters. On the first start, set `ADMIN_USERNAME` and `ADMIN_PASSWORD` (at least 12 characters) to create the initial administrator.
 
 An older pre-Flyway installation must be migrated before startup. Never baseline a legacy schema directly. The local December 2026 reset restored only the catalog, inventory, locations and promoters, retained existing login accounts separately and registered the resulting V1 schema. Previous offline assignments were cleared. Issue new access files before collecting offline sales.
 
