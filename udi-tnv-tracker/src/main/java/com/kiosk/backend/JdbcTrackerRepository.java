@@ -11,7 +11,7 @@ class JdbcTrackerRepository implements TrackerRepository {
   JdbcTrackerRepository(JdbcTemplate db) { this.db = db; }
 
   @Override
-  public List<Map<String,Object>> activities(String tracker, int year, boolean allEmployees, Principal actor) {
+  public List<Map<String,Object>> activities(String tracker, int year, Scope scope, Principal actor) {
     return db.queryForList("""
         SELECT a.serial_no AS serial,a.revision,a.asm_id AS "asmId",COALESCE(u.display_name,a.asm_name) AS "asmName",
                a.city,a.zone,a.channel,a.start_date AS "start",a.end_date AS "end",a.status,a.purpose,a.brand,
@@ -21,7 +21,7 @@ class JdbcTrackerRepository implements TrackerRepository {
         FROM tnv_trackers.activities a LEFT JOIN app_users u ON u.id=a.asm_id
         WHERE a.tracker=? AND a.deleted_at IS NULL AND a.start_date<=? AND a.end_date>=? AND (? OR a.asm_id=? OR a.store_manager_id=?)
         ORDER BY a.start_date,a.serial_no
-        """,tracker,LocalDate.of(year,12,31),LocalDate.of(year,1,1),allEmployees,actor.id(),actor.id());
+        """,tracker,LocalDate.of(year,12,31),LocalDate.of(year,1,1),scope == Scope.ALL,actor.id(),scope.managerId(actor));
   }
 
   @Override
@@ -90,20 +90,20 @@ class JdbcTrackerRepository implements TrackerRepository {
   }
 
   @Override
-  public int delete(Principal actor, String tracker, int serial, int revision, boolean owner) {
+  public int delete(Principal actor, String tracker, int serial, int revision, Scope scope) {
     return db.update("""
         UPDATE tnv_trackers.activities SET deleted_at=CURRENT_TIMESTAMP,deleted_by=?,revision=revision+1
         WHERE tracker=? AND serial_no=? AND revision=? AND deleted_at IS NULL
           AND (? OR asm_id=? OR store_manager_id=?)
-        """,actor.id(),tracker,serial,revision,owner,actor.id(),actor.id());
+        """,actor.id(),tracker,serial,revision,scope == Scope.ALL,actor.id(),scope.managerId(actor));
   }
 
   @Override
-  public List<byte[]> photo(String tracker, int serial, boolean manager, Principal actor) {
+  public List<byte[]> photo(String tracker, int serial, Scope scope, Principal actor) {
     return db.queryForList("""
         SELECT photo FROM tnv_trackers.activities WHERE tracker=? AND serial_no=?
           AND deleted_at IS NULL AND photo IS NOT NULL AND (? OR asm_id=? OR store_manager_id=?)
-        """,byte[].class,tracker,serial,manager,actor.id(),actor.id());
+        """,byte[].class,tracker,serial,scope == Scope.ALL,actor.id(),scope.managerId(actor));
   }
 
   @Override
@@ -162,6 +162,6 @@ class JdbcTrackerRepository implements TrackerRepository {
             channel=COALESCE(?,channel),zone=COALESCE(?,zone)
           WHERE tracker=? AND serial_no=? AND revision=? AND deleted_at IS NULL AND (? OR asm_id=? OR store_manager_id=?)
           """,data.asmId(),data.name(),data.city(),data.input().start(),data.input().end(),data.input().status(),data.purpose(),data.brand(),data.store(),data.display(),data.location(),data.allocatedBy(),
-          data.jpeg()!=null || data.input().removePhoto(),data.jpeg(),data.actor().id(),data.channel(),data.zone(),data.tracker(),data.serial(),data.input().revision(),data.admin(),data.actor().id(),data.actor().id());
+          data.jpeg()!=null || data.input().removePhoto(),data.jpeg(),data.actor().id(),data.channel(),data.zone(),data.tracker(),data.serial(),data.input().revision(),data.scope() == Scope.ALL,data.actor().id(),data.scope().managerId(data.actor()));
   }
 }

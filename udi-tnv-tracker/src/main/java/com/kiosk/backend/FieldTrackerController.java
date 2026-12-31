@@ -23,9 +23,14 @@ class FieldTrackerController {
     this.images = images;
   }
 
+  private boolean personal(HttpServletRequest request) {
+    var actor = (Principal) request.getAttribute("principal");
+    return "true".equals(request.getParameter("mobile")) && actor != null && AccessRoles.isFieldRole(actor.role());
+  }
+
   @GetMapping
   Map<String,Object> list(HttpServletRequest request, @PathVariable String tracker, @RequestParam int year) {
-    return trackerService.list((Principal) request.getAttribute("principal"), tracker, year);
+    return trackerService.list((Principal) request.getAttribute("principal"), tracker, year, personal(request));
   }
 
   @GetMapping("/masters")
@@ -51,20 +56,20 @@ class FieldTrackerController {
   @DeleteMapping("/{serial}")
   ResponseEntity<Void> delete(HttpServletRequest request,@PathVariable String tracker,@PathVariable int serial,
                               @RequestParam int revision) {
-    trackerService.delete((Principal) request.getAttribute("principal"), tracker, serial, revision);
+    trackerService.delete((Principal) request.getAttribute("principal"), tracker, serial, revision, personal(request));
     return ResponseEntity.noContent().build();
   }
 
   @GetMapping("/{serial}/photo")
   ResponseEntity<byte[]> photo(HttpServletRequest request, @PathVariable String tracker,@PathVariable int serial) {
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.IMAGE_JPEG)
-        .body(trackerService.photo((Principal) request.getAttribute("principal"), tracker, serial));
+        .body(trackerService.photo((Principal) request.getAttribute("principal"), tracker, serial, personal(request)));
   }
 
   @PostMapping(consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
   Map<String,Integer> save(HttpServletRequest request,@PathVariable String tracker,
       @RequestPart("activity") Activity input,@RequestPart(value="photo",required=false) MultipartFile photo) {
-    return trackerService.save((Principal) request.getAttribute("principal"), tracker, input, photo == null ? null : () -> jpeg(photo));
+    return trackerService.save((Principal) request.getAttribute("principal"), tracker, input, photo == null ? null : () -> jpeg(photo), personal(request));
   }
 
   private byte[] jpeg(MultipartFile photo) {

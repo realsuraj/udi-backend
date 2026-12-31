@@ -9,6 +9,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.*;
 
 import com.kiosk.backend.TrackerRepository.ActivityWrite;
+import com.kiosk.backend.TrackerRepository.Scope;
 
 @org.springframework.stereotype.Service
 class TrackerService implements TrackerUseCase {
@@ -27,21 +28,20 @@ class TrackerService implements TrackerUseCase {
   }
 
   @Override
-  public Map<String,Object> list(Principal request, String tracker, int year) {
+  public Map<String,Object> list(Principal request, String tracker, int year, boolean personal) {
     var actor = authorize(request,tracker);
     if (year < 1900 || year > 9999) throw invalid("Invalid year.");
-    boolean allEmployees = AccessRoles.isEmployee(actor.role());
-    var rows = records.activities(tracker, year, allEmployees, actor);
+    var rows = records.activities(tracker, year, personal ? Scope.PERSONAL : Scope.ALL, actor);
     boolean manager = AccessRoles.canManageField(actor.role());
     boolean assignedEditor = AccessRoles.ASM.equals(actor.role()) ||
         (AccessRoles.BRAND_MANAGER.equals(actor.role()) && "visibility".equals(tracker));
     for (var row : rows) {
       var storeManager = row.remove("storeManagerId");
       boolean assigned = actor.id().equals(row.get("asmId")) || actor.id().equals(storeManager);
-      row.put("canEdit", manager || (assignedEditor && assigned));
-      row.put("canDelete", "SUPER_ADMIN".equals(actor.role()) || (assignedEditor && assigned));
+      row.put("canEdit", personal || manager || (assignedEditor && assigned));
+      row.put("canDelete", personal || "SUPER_ADMIN".equals(actor.role()) || (assignedEditor && assigned));
     }
-    var people = records.people(allEmployees, actor);
+    var people = personal ? List.of(Map.of("id",actor.id(),"name",actor.name())) : records.people(true, actor);
     return Map.of("rows",rows,"people",people,"zoneStates",BusinessZones.STATES,"masters",tracker.equals("visibility") ? masters() : Map.of());
   }
 
@@ -126,31 +126,36 @@ class TrackerService implements TrackerUseCase {
 
   @Transactional
   @Override
-  public void delete(Principal request, String tracker, int serial, int revision) {
+  public void delete(Principal request, String tracker, int serial, int revision, boolean personal) {
     var actor=authorize(request,tracker);
     boolean owner = "SUPER_ADMIN".equals(actor.role());
     boolean assignedEditor = AccessRoles.ASM.equals(actor.role()) ||
         (AccessRoles.BRAND_MANAGER.equals(actor.role()) && "visibility".equals(tracker));
-    if (!owner && !assignedEditor)
+    if (!personal && !owner && !assignedEditor)
       throw new ResponseStatusException(HttpStatus.FORBIDDEN,"You cannot delete tracker records.");
-    int changed=records.delete(actor, tracker, serial, revision, owner);
+    int changed=records.delete(actor, tracker, serial, revision, scope(personal, owner));
     if (changed!=1) throw new ResponseStatusException(HttpStatus.CONFLICT,"Activity changed or already removed. Refresh and try again.");
   }
 
+  private Scope scope(boolean personal, boolean unrestricted) {
+    if (personal) return Scope.PERSONAL;
+    return unrestricted ? Scope.ALL : Scope.ASSIGNED;
+  }
+
   @Override
-  public byte[] photo(Principal request, String tracker, int serial) {
+  public byte[] photo(Principal request, String tracker, int serial, boolean personal) {
     var actor = authorize(request,tracker);
-    var results = records.photo(tracker, serial, AccessRoles.canManageField(actor.role()), actor);
+    var results = records.photo(tracker, serial, scope(personal, AccessRoles.canManageField(actor.role())), actor);
     if (results.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Photo unavailable.");
     return results.get(0);
   }
 
   @Transactional
   @Override
-  public Map<String,Integer> save(Principal request, String tracker, Activity input, PhotoSource photo) {
+  public Map<String,Integer> save(Principal request, String tracker, Activity input, PhotoSource photo, boolean personal) {
     var actor = authorize(request,tracker);
     boolean admin = AccessRoles.canManageField(actor.role()), travel = tracker.equals("travel");
-    if (!(admin || AccessRoles.ASM.equals(actor.role())
+    if (!(personal || admin || AccessRoles.ASM.equals(actor.role())
         || (AccessRoles.BRAND_MANAGER.equals(actor.role()) && !travel)))
       throw new ResponseStatusException(HttpStatus.FORBIDDEN,"You can view tracker records but cannot edit them.");
     try {
@@ -158,11 +163,13 @@ class TrackerService implements TrackerUseCase {
     } catch (IllegalArgumentException invalidActivity) {
       throw invalid(invalidActivity.getMessage());
     }
-    var asmId = AccessRoles.ASM.equals(actor.role()) ? actor.id() : input.asmId();
+    var asmId = personal || AccessRoles.ASM.equals(actor.role()) ? actor.id() : input.asmId();
     String name;
     if (AccessRoles.BRAND_MANAGER.equals(actor.role()) && (asmId == null || asmId.isBlank()))
       throw invalid("Choose an ASM account.");
-    if (asmId == null || asmId.isBlank()) {
+    if (personal) {
+      name = actor.name();
+    } else if (asmId == null || asmId.isBlank()) {
       asmId = null;
       name = field(input.asmName(),160,"ASM name");
     } else {
@@ -208,9 +215,9 @@ class TrackerService implements TrackerUseCase {
     if (serial == null) {
       records.increment(tracker);
       serial = records.serial(tracker);
-      records.insert(new ActivityWrite(tracker, serial, asmId, name, city, input, purpose, brand, store, display, location, allocatedBy, jpeg, actor, channel, zone, admin, travel));
+      records.insert(new ActivityWrite(tracker, serial, asmId, name, city, input, purpose, brand, store, display, location, allocatedBy, jpeg, actor, channel, zone, scope(personal, admin), travel));
     } else {
-      int changed = records.update(new ActivityWrite(tracker, serial, asmId, name, city, input, purpose, brand, store, display, location, allocatedBy, jpeg, actor, channel, zone, admin, travel));
+      int changed = records.update(new ActivityWrite(tracker, serial, asmId, name, city, input, purpose, brand, store, display, location, allocatedBy, jpeg, actor, channel, zone, scope(personal, admin), travel));
       if (changed != 1) throw new ResponseStatusException(HttpStatus.CONFLICT,"Activity changed or unavailable. Refresh and try again.");
     }
     return Map.of("serial",serial);

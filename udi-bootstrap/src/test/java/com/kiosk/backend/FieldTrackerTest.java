@@ -139,6 +139,24 @@ class FieldTrackerTest {
       .andExpect(status().isUnauthorized());
   }
 
+  @Test void mobileFieldAccountsPlanOnlyForThemselves() throws Exception {
+    String url=path+"travel?mobile=true";
+    for (var token : new String[]{brandManager,ho,asm}) {
+      mvc.perform(multipart(url).file(data(travel.replace("{","{\"asmId\":\"two\","))).header("Authorization",token))
+          .andExpect(status().isOk());
+    }
+    for (var token : new String[]{brandManager,ho,asm}) {
+      mvc.perform(get(url).param("year","2026").header("Authorization",token))
+          .andExpect(status().isOk()).andExpect(jsonPath("$.rows.length()").value(1))
+          .andExpect(jsonPath("$.people.length()").value(1))
+          .andExpect(jsonPath("$.rows[0].canEdit").value(true));
+    }
+    String edit=travel.replace("{","{\"serial\":1,\"revision\":1,");
+    mvc.perform(multipart(url).file(data(edit)).header("Authorization",ho)).andExpect(status().isConflict());
+    mvc.perform(delete(path+"travel/1?mobile=true&revision=1").header("Authorization",ho)).andExpect(status().isConflict());
+    mvc.perform(multipart(url).file(data(edit)).header("Authorization",brandManager)).andExpect(status().isOk());
+  }
+
   @Test void scopedRecordsOverlapBothYearsAndRejectStaleChanges() throws Exception {
     String url=path+"travel";
     mvc.perform(multipart(url).file(data(travel.replace("{","{\"zone\":\"REST OF WEST07\","))).header("Authorization",asm))
@@ -172,6 +190,29 @@ class FieldTrackerTest {
     mvc.perform(delete(url+"/1?revision=2").header("Authorization",asm)).andExpect(status().isNoContent());
     mvc.perform(get(url).param("year","2027").header("Authorization",owner)).andExpect(jsonPath("$.rows").isEmpty());
     mvc.perform(multipart(url).file(data(travel)).header("Authorization",asm)).andExpect(jsonPath("$.serial").value(2));
+  }
+
+  @Test void mobileDisplaysAndImagesArePersonal() throws Exception {
+    String url=path+"visibility";
+    mvc.perform(post(url+"/masters").contentType("application/json")
+        .content("{\"type\":\"brand\",\"name\":\"Barilla\"}").header("Authorization",admin))
+        .andExpect(status().isOk());
+    String row="""
+        {"city":"Mumbai","start":"2026-01-01","end":"2026-01-31","brand":"Barilla",
+         "store":"Food Square","displayType":"FSU","status":"Planned","createOutlet":true}
+        """;
+    var image=new ByteArrayOutputStream();
+    ImageIO.write(new BufferedImage(10,10,BufferedImage.TYPE_INT_RGB),"png",image);
+    for (var token : new String[]{brandManager,ho,asm}) {
+      mvc.perform(multipart(url+"?mobile=true").file(data(row)).file("photo",image.toByteArray())
+          .header("Authorization",token)).andExpect(status().isOk());
+    }
+    mvc.perform(get(url+"?mobile=true&year=2026").header("Authorization",ho))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.rows.length()").value(1))
+        .andExpect(jsonPath("$.rows[0].asmId").value("ho"));
+    mvc.perform(get(url+"/1/photo?mobile=true").header("Authorization",ho)).andExpect(status().isNotFound());
+    mvc.perform(get(url+"/1/photo?mobile=true").header("Authorization",brandManager)).andExpect(status().isOk());
+    mvc.perform(get(url+"/1/photo").header("Authorization",ho)).andExpect(status().isOk());
   }
 
   @Test void storePhotosAreProtectedAndRemainOnEdit() throws Exception {
