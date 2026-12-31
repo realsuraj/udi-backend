@@ -28,11 +28,6 @@ class SharedSchemaMigration {
       return;
     }
     try {
-      try (var connection = flyway.getConfiguration().getDataSource().getConnection();
-           var statement = connection.createStatement()) {
-        if (historyExists(connection, "public"))
-          statement.executeUpdate("DELETE FROM public.flyway_schema_history WHERE version='68'");
-      }
       String legacy = null;
       try (var connection = flyway.getConfiguration().getDataSource().getConnection()) {
         for (String candidate : List.of("kiosk_management", "udi_management")) {
