@@ -35,6 +35,8 @@ interface TrackerRepository {
   List<Map<String,Object>> matchingStores(String store, String city);
   void registerStore(String store, String city);
   Integer storeCount(String store, String city);
+  Integer lockUpload(String owner, String tracker, UUID operationId);
+  void acknowledge(String owner, String tracker, UUID operationId, int serial);
   void increment(String tracker);
   Integer serial(String tracker);
   void insert(ActivityWrite data);

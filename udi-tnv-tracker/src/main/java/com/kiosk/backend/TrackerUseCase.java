@@ -18,7 +18,7 @@ interface TrackerUseCase {
   Map<String,Object> addMaster(Principal request, String tracker, Master input);
   Map<String,Object> editMaster(Principal request, String tracker, Master input);
   Map<String,Object> deleteMaster(Principal request, String tracker, Master input);
-  void delete(Principal request, String tracker, int serial, int revision, boolean personal);
+  void delete(Principal request, String tracker, int serial, int revision, boolean personal, UUID operationId);
   byte[] photo(Principal request, String tracker, int serial, boolean personal);
-  Map<String,Integer> save(Principal request, String tracker, Activity input, PhotoSource photo, boolean personal);
+  Map<String,Integer> save(Principal request, String tracker, Activity input, PhotoSource photo, boolean personal, UUID operationId);
 }

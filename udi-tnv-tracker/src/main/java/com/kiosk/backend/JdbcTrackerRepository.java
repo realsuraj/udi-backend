@@ -132,6 +132,23 @@ class JdbcTrackerRepository implements TrackerRepository {
   }
 
   @Override
+  public Integer lockUpload(String owner, String tracker, UUID operationId) {
+    // Serialize retries for this account until both the activity and receipt commit.
+    db.queryForObject("SELECT id FROM app_users WHERE id=? FOR UPDATE", String.class, owner);
+    return db.queryForList("""
+        SELECT serial_no FROM tnv_trackers.upload_receipts
+        WHERE owner_id=? AND tracker=? AND operation_id=?
+        """, Integer.class, owner, tracker, operationId.toString()).stream().findFirst().orElse(null);
+  }
+
+  @Override
+  public void acknowledge(String owner, String tracker, UUID operationId, int serial) {
+    db.update("""
+        INSERT INTO tnv_trackers.upload_receipts(owner_id,tracker,operation_id,serial_no) VALUES(?,?,?,?)
+        """,owner,tracker,operationId.toString(),serial);
+  }
+
+  @Override
   public void increment(String tracker) {
     db.update("UPDATE tnv_trackers.counters SET last_number=last_number+1 WHERE tracker=?",tracker);
   }
