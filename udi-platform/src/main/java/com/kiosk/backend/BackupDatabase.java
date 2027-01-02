@@ -49,7 +49,10 @@ final class BackupDatabase {
         tables.put("field_brands", name(trackerSchema, "brands"));
         tables.put("field_stores", name(trackerSchema, "stores"));
       }
-      tables.put("field_activities", name(trackerSchema, "activities"));
+      if (installed.compareTo(MigrationVersion.fromVersion("71")) >= 0) {
+        for (String table : new String[]{"visits","store_visibility","photo_policy","store_photo_history","upload_receipts"})
+          tables.put("field_" + table, name(trackerSchema, table));
+      } else tables.put("field_activities", name(trackerSchema, "activities"));
     }
     if (installed.compareTo(MigrationVersion.fromVersion("42")) >= 0) {
       String pickSchema = renamed(installed) ? "pick_and_mix" : "operations";

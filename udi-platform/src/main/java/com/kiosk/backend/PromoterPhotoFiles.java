@@ -65,7 +65,8 @@ final class PromoterPhotoFiles implements PhotoStoragePort {
   @Override
   public void save(String kind, UUID id, BufferedImage photo) {
     try {
-      write(path(kind, id, false), resized(photo, 1080), 0.65f);
+      boolean punch = "PUNCH_IN".equals(kind);
+      write(path(kind, id, false), resized(photo, punch ? 960 : 1080), punch ? 0.60f : 0.65f);
       write(path(kind, id, true), resized(photo, 400), 0.60f);
     } catch (IOException error) {
       discard(kind, id);
@@ -88,23 +89,29 @@ final class PromoterPhotoFiles implements PhotoStoragePort {
     Files.createDirectories(target.getParent());
     var temporary = Files.createTempFile(target.getParent(), "photo-", ".tmp");
     try {
-      var writers = ImageIO.getImageWritersByFormatName("jpeg");
-      if (!writers.hasNext()) throw new IOException("JPEG writer unavailable");
-      var writer = writers.next();
       try (ImageOutputStream output = ImageIO.createImageOutputStream(temporary.toFile())) {
-        writer.setOutput(output);
-        var params = writer.getDefaultWriteParam();
-        if (params.canWriteCompressed()) {
-          params.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
-          params.setCompressionQuality(quality);
-        }
-        writer.write(null, new IIOImage(image, null, null), params);
-      } finally {
-        writer.dispose();
+        writeJpeg(output, image, quality);
       }
       Files.move(temporary, target);
     } finally {
       Files.deleteIfExists(temporary);
+    }
+  }
+
+  static void writeJpeg(ImageOutputStream output, BufferedImage image, float quality) throws IOException {
+    var writers = ImageIO.getImageWritersByFormatName("jpeg");
+    if (!writers.hasNext()) throw new IOException("JPEG writer unavailable");
+    var writer = writers.next();
+    try {
+      writer.setOutput(output);
+      var params = writer.getDefaultWriteParam();
+      if (params.canWriteCompressed()) {
+        params.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+        params.setCompressionQuality(quality);
+      }
+      writer.write(null, new IIOImage(image, null, null), params);
+    } finally {
+      writer.dispose();
     }
   }
 

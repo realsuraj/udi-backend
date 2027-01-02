@@ -133,8 +133,12 @@ class UploadedBackupRestorePostgresTest {
       sourceDb.update("INSERT INTO tnv_trackers.brands(name) VALUES('Test')");
       sourceDb.update("INSERT INTO tnv_trackers.stores(name,city) VALUES('Market','Pune')");
       sourceDb.update("""
-          INSERT INTO tnv_trackers.activities(tracker,serial_no,asm_name,city,start_date,end_date,status,brand,store_name,display_type,photo,updated_by)
-          VALUES ('visibility',7,'Test ASM','Pune','2026-01-01','2026-01-12','Live','Test','Market','Window',?,'backup-owner')
+          INSERT INTO tnv_trackers.store_visibility(serial_no,user_name,city,start_date,end_date,status,brand,store_name,display_type,updated_by)
+          VALUES (7,'Test ASM','Pune','2026-01-01','2026-01-12','Live','Test','Market','Window','backup-owner')
+          """);
+      sourceDb.update("""
+          INSERT INTO tnv_trackers.store_photo_history(id,display_serial,store_name,city,photo,uploaded_by)
+          VALUES ('old',7,'Market','Pune',?,'backup-owner')
           """,new byte[]{1,2,3});
       String financeBrand = "Saved\tfinance\nrow\\.";
       sourceDb.update("INSERT INTO finance.finance_entries (transaction_date, brand, city, region, state) VALUES ('2026-01-01', ?, '', '', '')", financeBrand);
@@ -176,7 +180,7 @@ class UploadedBackupRestorePostgresTest {
       assertEquals(90,targetDb.queryForObject("SELECT stock FROM product_location_stock WHERE location_id='backup-kiosk'",Integer.class));
       assertEquals(financeBrand,targetDb.queryForObject("SELECT brand FROM finance.finance_entries",String.class));
       assertEquals(7,targetDb.queryForObject("SELECT last_number FROM tnv_trackers.counters WHERE tracker='visibility'",Integer.class));
-      assertArrayEquals(new byte[]{1,2,3},targetDb.queryForObject("SELECT photo FROM tnv_trackers.activities WHERE serial_no=7",byte[].class));
+      assertArrayEquals(new byte[]{1,2,3},targetDb.queryForObject("SELECT photo FROM tnv_trackers.store_photo_history WHERE display_serial=7",byte[].class));
       assertEquals(0,targetDb.queryForObject("SELECT COUNT(*) FROM auth_sessions",Integer.class));
       assertEquals(0,targetDb.queryForObject("SELECT COUNT(*) FROM uploaded_backup",Integer.class));
       assertEquals(1,targetDb.queryForObject("SELECT COUNT(*) FROM audit_events WHERE resource='BACKUP' AND action='IMPORT'",Integer.class));

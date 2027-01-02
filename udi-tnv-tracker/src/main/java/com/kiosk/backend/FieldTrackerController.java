@@ -6,7 +6,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
-import javax.imageio.ImageIO;
+import javax.imageio.stream.MemoryCacheImageOutputStream;
 import java.io.*;
 import java.util.*;
 
@@ -61,22 +61,42 @@ class FieldTrackerController {
   }
 
   @GetMapping("/{serial}/photo")
-  ResponseEntity<byte[]> photo(HttpServletRequest request, @PathVariable String tracker,@PathVariable int serial) {
+  ResponseEntity<byte[]> photo(HttpServletRequest request, @PathVariable String tracker,@PathVariable int serial, @RequestParam(required=false) String id) {
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.IMAGE_JPEG)
-        .body(trackerService.photo((Principal) request.getAttribute("principal"), tracker, serial, personal(request)));
+        .body(trackerService.photo((Principal) request.getAttribute("principal"), tracker, serial, id, personal(request)));
+  }
+
+  @GetMapping("/{serial}/photos")
+  List<Map<String,Object>> history(HttpServletRequest request, @PathVariable String tracker, @PathVariable int serial) {
+    return trackerService.history((Principal)request.getAttribute("principal"), tracker, serial, personal(request));
+  }
+
+  record Policy(int days) {}
+
+  @GetMapping("/photo-policy")
+  Policy policy(HttpServletRequest request, @PathVariable String tracker) {
+    return new Policy(trackerService.photoPolicy((Principal)request.getAttribute("principal"),tracker,null));
+  }
+
+  @PutMapping("/photo-policy")
+  Policy policy(HttpServletRequest request, @PathVariable String tracker, @RequestBody Policy policy) {
+    return new Policy(trackerService.photoPolicy((Principal)request.getAttribute("principal"),tracker,policy.days()));
   }
 
   @PostMapping(consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
   Map<String,Integer> save(HttpServletRequest request,@PathVariable String tracker,
-      @RequestParam(required=false) UUID operationId, @RequestPart("activity") Activity input,@RequestPart(value="photo",required=false) MultipartFile photo) {
-    return trackerService.save((Principal) request.getAttribute("principal"), tracker, input, photo == null ? null : () -> jpeg(photo), personal(request), operationId);
+      @RequestParam(required=false) UUID operationId, @RequestPart("activity") Activity input,@RequestPart(value="photo",required=false) List<MultipartFile> photos) {
+    return trackerService.save((Principal) request.getAttribute("principal"), tracker, input, photos == null ? null : () -> {
+      if (photos.size()>10 || photos.stream().mapToLong(MultipartFile::getSize).sum()>20L*1024*1024)
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Choose up to 10 photos totaling at most 20 MB.");
+      return photos.stream().map(this::jpeg).toList();
+    }, personal(request), operationId);
   }
 
   private byte[] jpeg(MultipartFile photo) {
     var output = new ByteArrayOutputStream();
-    try {
-      if (!ImageIO.write(PromoterPhotoFiles.resized(images.read(photo),1600),"jpeg",output))
-        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Could not convert photo.");
+    try (var stream = new MemoryCacheImageOutputStream(output)) {
+      PromoterPhotoFiles.writeJpeg(stream, PromoterPhotoFiles.resized(images.read(photo),1280),0.70f);
     } catch (IOException error) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Could not read photo."); }
     return output.toByteArray();
   }

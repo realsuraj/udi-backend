@@ -12,9 +12,9 @@ interface TrackerRepository {
     }
   }
 
-  record ActivityWrite(String tracker, int serial, String asmId, String name, String city, Activity input,
+  record ActivityWrite(String tracker, int serial, String userId, String userName, String city, Activity input,
       String purpose, String brand, String store, String display, String location, String allocatedBy,
-      byte[] jpeg, Principal actor, String channel, String zone, Scope scope, boolean travel) {}
+      Principal actor, String channel, String zone, Scope scope, boolean travel) {}
 
   List<Map<String,Object>> activities(String tracker, int year, Scope scope, Principal actor);
   List<Map<String,Object>> people(boolean allEmployees, Principal actor);
@@ -29,8 +29,12 @@ interface TrackerRepository {
   int removeBrand(String name);
   int removeStore(String name, String city);
   int delete(Principal actor, String tracker, int serial, int revision, Scope scope);
-  List<byte[]> photo(String tracker, int serial, Scope scope, Principal actor);
-  List<String> asmNames(String asmId);
+  int expiryDays();
+  void changeExpiry(int days);
+  List<byte[]> photo(int serial, String id, Scope scope, Principal actor);
+  List<Map<String,Object>> history(int serial, Scope scope, Principal actor);
+  void savePhotos(int serial, String store, String city, Principal actor, List<byte[]> photos);
+  List<String> userNames(String userId);
   Integer brandCount(String brand);
   List<Map<String,Object>> matchingStores(String store, String city);
   void registerStore(String store, String city);
