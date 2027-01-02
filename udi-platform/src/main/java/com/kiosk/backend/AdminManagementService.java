@@ -158,6 +158,9 @@ class AdminManagementService implements AdminManagementUseCase {
   public Map<String,String> requestFieldAccount(FieldRequest input) {
     String login = validLogin(input.login());
     String name = validName(input.name());
+    String email = Objects.toString(input.email(), "").strip();
+    if (email.length() > 254 || !email.matches("[^\\s@]+@[^\\s@.]+(?:\\.[^\\s@.]+)+"))
+      throw invalid("Enter a valid email address.");
     if (!AccessRoles.isFieldRole(input.role())) throw invalid("Choose a TNV role.");
     String password = Objects.toString(input.password(), "");
     if (password.isBlank() || password.length() < 12 || password.getBytes(StandardCharsets.UTF_8).length > 72)
@@ -171,9 +174,9 @@ class AdminManagementService implements AdminManagementUseCase {
     String id = UUID.randomUUID().toString();
     try {
       database.update("""
-          INSERT INTO tnv_trackers.account_requests(id,login,pending_login,display_name,role,password_hash,status)
-          VALUES (?,?,?,?,?,?,'PENDING')
-          """, id,login,login.toLowerCase(Locale.ROOT),name,input.role(),hash);
+          INSERT INTO tnv_trackers.account_requests(id,login,pending_login,display_name,email,role,password_hash,status)
+          VALUES (?,?,?,?,?,?,?,'PENDING')
+          """, id,login,login.toLowerCase(Locale.ROOT),name,email,input.role(),hash);
     } catch (DuplicateKeyException duplicate) {
       throw unavailable();
     }
@@ -191,7 +194,7 @@ class AdminManagementService implements AdminManagementUseCase {
     return Map.of("autoApprove",database.queryForObject(
         "SELECT auto_approve FROM tnv_trackers.account_policy WHERE id=1", Boolean.class),
         "requests",database.queryForList("""
-          SELECT id,login,display_name AS name,role,status,requested_at
+          SELECT id,login,display_name AS name,email,role,status,requested_at
           FROM tnv_trackers.account_requests
           ORDER BY CASE WHEN status='PENDING' THEN 0 ELSE 1 END, requested_at DESC
           """));
