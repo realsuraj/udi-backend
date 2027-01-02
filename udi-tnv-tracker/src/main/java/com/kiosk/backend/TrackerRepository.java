@@ -29,8 +29,8 @@ interface TrackerRepository {
   int removeBrand(String name);
   int removeStore(String name, String city);
   int delete(Principal actor, String tracker, int serial, int revision, Scope scope);
-  int expiryDays();
-  void changeExpiry(int days);
+  PhotoPolicy photoPolicy();
+  void changeExpiry(PhotoPolicy policy);
   List<byte[]> photo(int serial, String id, Scope scope, Principal actor);
   List<Map<String,Object>> history(int serial, Scope scope, Principal actor);
   void savePhotos(int serial, String store, String city, Principal actor, List<byte[]> photos);

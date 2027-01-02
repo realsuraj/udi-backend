@@ -45,6 +45,7 @@ class FieldTrackerTest {
     var split=new ClassPathResource("db/migration/V71__split_tracker_and_photo_history.sql")
         .getContentAsString(java.nio.charset.StandardCharsets.UTF_8).replace("REFERENCES app_users","REFERENCES public.app_users");
     new ResourceDatabasePopulator(new org.springframework.core.io.ByteArrayResource(split.getBytes())).execute(source);
+    new ResourceDatabasePopulator(new ClassPathResource("db/migration/V72__store_photo_expiry_schedule.sql")).execute(source);
     prepare(db);
   }
 
@@ -150,6 +151,25 @@ class FieldTrackerTest {
       .content("{\"password\":\"new-mobile-password\"}")).andExpect(status().isNoContent());
     mvc.perform(get(path+"visibility").param("year","2026").header("Authorization",brandManager))
       .andExpect(status().isUnauthorized());
+  }
+
+  @Test void photoSchedulesUseIndianMidnightAndClampShortMonths() throws Exception {
+    var now = java.time.Instant.parse("2028-02-29T18:29:59Z");
+    var daily = new PhotoPolicy("DAILY",null,null,null);
+    var weekly = new PhotoPolicy("WEEKLY",1,null,null);
+    var monthly = new PhotoPolicy("MONTHLY",null,31,null);
+    Assertions.assertEquals("2028-02-29T18:30:00Z",daily.nextExpiry(now).toString());
+    Assertions.assertEquals("2028-02-27T18:30:00Z",weekly.cutoff(now).toString());
+    Assertions.assertEquals("2028-03-05T18:30:00Z",weekly.nextExpiry(now).toString());
+    Assertions.assertEquals("2028-02-28T18:30:00Z",monthly.cutoff(now).toString());
+    Assertions.assertEquals("2028-03-30T18:30:00Z",monthly.nextExpiry(now).toString());
+    String url=path+"visibility/photo-policy";
+    mvc.perform(put(url).header("Authorization",admin).contentType("application/json")
+        .content("{\"frequency\":\"WEEKLY\",\"weekday\":8}")).andExpect(status().isBadRequest());
+    mvc.perform(put(url).header("Authorization",admin).contentType("application/json")
+        .content("{\"frequency\":\"MONTHLY\",\"monthDay\":31}")).andExpect(status().isOk());
+    mvc.perform(get(url).header("Authorization",admin)).andExpect(jsonPath("$.frequency").value("MONTHLY"))
+        .andExpect(jsonPath("$.monthDay").value(31));
   }
 
   @Test void fieldRegistration() throws Exception {

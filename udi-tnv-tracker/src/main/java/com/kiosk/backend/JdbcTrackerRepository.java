@@ -2,6 +2,8 @@ package com.kiosk.backend;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import java.time.LocalDate;
+import java.time.Instant;
+import java.sql.Timestamp;
 import java.util.*;
 
 @org.springframework.stereotype.Repository
@@ -17,13 +19,14 @@ class JdbcTrackerRepository implements TrackerRepository {
         a.channel,a.brand,a.store_name AS store,a.display_type AS "displayType",
         a.outlet_location AS location,a.allocated_by_name AS "allocatedBy",
         EXISTS(SELECT 1 FROM tnv_trackers.store_photo_history p WHERE p.display_serial=a.serial_no
-          AND p.archived_at IS NULL AND p.uploaded_at>?) AS "hasPhoto",
+          AND p.archived_at IS NULL AND p.uploaded_at>=?) AS "hasPhoto",
         (SELECT MAX(p.uploaded_at) FROM tnv_trackers.store_photo_history p WHERE p.display_serial=a.serial_no
           AND p.archived_at IS NULL) AS "photoUploadedAt"
         """;
     var args = new ArrayList<Object>();
-    int days = visit ? 0 : expiryDays();
-    if (!visit) args.add(cutoff(days));
+    var policy = visit ? null : photoPolicy();
+    var now = Instant.now();
+    if (!visit) args.add(Timestamp.from(policy.cutoff(now)));
     Collections.addAll(args,LocalDate.of(year,12,31),LocalDate.of(year,1,1),scope == Scope.ALL,actor.id(),scope.managerId(actor));
     var rows = db.queryForList("""
         SELECT a.serial_no AS serial,a.revision,a.user_id AS "userId",COALESCE(u.display_name,a.user_name) AS "userName",
@@ -32,7 +35,14 @@ class JdbcTrackerRepository implements TrackerRepository {
         WHERE a.deleted_at IS NULL AND a.start_date<=? AND a.end_date>=? AND (? OR a.user_id=? OR a.store_manager_id=?)
         ORDER BY a.start_date,a.serial_no
         """.formatted(fields,table(tracker)),args.toArray());
-    if (!visit) for (var row : rows) row.put("photoExpiryDays",days);
+    if (!visit) {
+      if (policy.frequency().equals("CUSTOM")) {
+        for (var row : rows) row.put("photoExpiryDays",policy.days());
+      } else {
+        String expiry = policy.nextExpiry(now).toString();
+        for (var row : rows) row.put("photoExpiresAt",expiry);
+      }
+    }
     return rows;
   }
 
@@ -115,23 +125,32 @@ class JdbcTrackerRepository implements TrackerRepository {
   }
 
   @Override
-  public int expiryDays() {
-    return db.queryForObject("SELECT expiry_days FROM tnv_trackers.photo_policy WHERE id=1",Integer.class);
+  public PhotoPolicy photoPolicy() {
+    return readPolicy(false);
   }
 
-  private java.sql.Timestamp cutoff(int days) {
-    return java.sql.Timestamp.from(java.time.Instant.now().minus(days,java.time.temporal.ChronoUnit.DAYS));
+  private PhotoPolicy readPolicy(boolean lock) {
+    return db.queryForObject("SELECT frequency,weekday,month_day,expiry_days FROM tnv_trackers.photo_policy WHERE id=1"
+        + (lock ? " FOR UPDATE" : ""), (rs,i) -> new PhotoPolicy(rs.getString(1),rs.getInt(2),rs.getInt(3),rs.getInt(4)));
+  }
+
+  private Timestamp cutoff() {
+    return Timestamp.from(photoPolicy().cutoff(Instant.now()));
   }
 
   @Override
-  public void changeExpiry(int days) {
-    int old = db.queryForObject("SELECT expiry_days FROM tnv_trackers.photo_policy WHERE id=1 FOR UPDATE",Integer.class);
-    // Extending a policy must never reactivate photos which already expired.
+  public void changeExpiry(PhotoPolicy policy) {
+    var previous = readPolicy(true);
+    var now = Instant.now();
+    var oldStart = previous.cutoff(now);
+    var newStart = policy.cutoff(now);
+    // Keep expired images in history even if the new period is longer.
     db.update("""
         UPDATE tnv_trackers.store_photo_history SET archived_at=CURRENT_TIMESTAMP
-        WHERE archived_at IS NULL AND uploaded_at<=?
-        """,cutoff(Math.min(old,days)));
-    db.update("UPDATE tnv_trackers.photo_policy SET expiry_days=? WHERE id=1",days);
+        WHERE archived_at IS NULL AND uploaded_at<?
+        """,Timestamp.from(oldStart.isAfter(newStart) ? oldStart : newStart));
+    db.update("UPDATE tnv_trackers.photo_policy SET frequency=?,weekday=?,month_day=?,expiry_days=? WHERE id=1",
+        policy.frequency(),policy.weekday(),policy.monthDay(),policy.days());
   }
 
   private static final String STORE_PHOTOS = """
@@ -149,8 +168,8 @@ class JdbcTrackerRepository implements TrackerRepository {
     Collections.addAll(args,serial,all,actor.id(),scope.managerId(actor),all,actor.id(),scope.managerId(actor));
     String filter;
     if (id == null) {
-      filter = " AND p.display_serial=a.serial_no AND p.archived_at IS NULL AND p.uploaded_at>? ORDER BY p.position_no LIMIT 1";
-      args.add(cutoff(expiryDays()));
+      filter = " AND p.display_serial=a.serial_no AND p.archived_at IS NULL AND p.uploaded_at>=? ORDER BY p.position_no LIMIT 1";
+      args.add(cutoff());
     } else {
       filter = " AND p.id=?";
       args.add(id);
@@ -163,9 +182,9 @@ class JdbcTrackerRepository implements TrackerRepository {
     boolean all = scope == Scope.ALL;
     return db.queryForList("""
         SELECT p.id,p.display_serial AS "displaySerial",p.uploaded_at AS "uploadedAt",
-          p.archived_at IS NULL AND p.uploaded_at>? AND p.display_serial=a.serial_no AS "current"
+          p.archived_at IS NULL AND p.uploaded_at>=? AND p.display_serial=a.serial_no AS "current"
         """ + STORE_PHOTOS + " ORDER BY p.uploaded_at DESC,p.position_no",
-        cutoff(expiryDays()),serial,all,actor.id(),scope.managerId(actor),all,actor.id(),scope.managerId(actor));
+        cutoff(),serial,all,actor.id(),scope.managerId(actor),all,actor.id(),scope.managerId(actor));
   }
 
   @Override
@@ -173,8 +192,8 @@ class JdbcTrackerRepository implements TrackerRepository {
     if (photos.isEmpty()) {
       int count = db.queryForObject("""
           SELECT COUNT(*) FROM tnv_trackers.store_photo_history
-          WHERE display_serial=? AND store_name=? AND city=? AND archived_at IS NULL AND uploaded_at>?
-          """,Integer.class,serial,store,city,cutoff(expiryDays()));
+          WHERE display_serial=? AND store_name=? AND city=? AND archived_at IS NULL AND uploaded_at>=?
+          """,Integer.class,serial,store,city,cutoff());
       if (count == 0) throw new org.springframework.web.server.ResponseStatusException(
           org.springframework.http.HttpStatus.BAD_REQUEST,"Add at least one new store photo.");
       return;

@@ -165,15 +165,15 @@ class TrackerService implements TrackerUseCase {
 
   @Override
   @Transactional
-  public int photoPolicy(Principal request, String tracker, Integer days) {
+  public PhotoPolicy photoPolicy(Principal request, String tracker, PhotoPolicy policy) {
     var actor = authorize(request,tracker);
     if (!tracker.equals("visibility") || !AccessRoles.isAdmin(actor.role()))
       throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Administrator access required.");
-    if (days != null) {
-      if (days < 1 || days > 3650) throw invalid("Choose 1 to 3650 days.");
-      records.changeExpiry(days);
+    if (policy != null) {
+      if (!policy.valid()) throw invalid("Choose a valid store photo expiry schedule.");
+      records.changeExpiry(policy);
     }
-    return records.expiryDays();
+    return records.photoPolicy();
   }
 
   @Transactional

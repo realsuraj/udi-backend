@@ -777,6 +777,9 @@ Table tnv_trackers.store_photo_history {
 Table tnv_trackers.photo_policy {
   id integer [pk]
   expiry_days integer [not null]
+  frequency varchar(10) [not null, default: 'CUSTOM']
+  weekday integer [not null, default: 1]
+  month_day integer [not null, default: 1]
 }
 
 Ref: tnv_trackers.store_visibility.(store_name, city) > tnv_trackers.stores.(name, city)

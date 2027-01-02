@@ -23,6 +23,6 @@ interface TrackerUseCase {
   void delete(Principal request, String tracker, int serial, int revision, boolean personal, UUID operationId);
   byte[] photo(Principal request, String tracker, int serial, String id, boolean personal);
   List<Map<String,Object>> history(Principal actor, String tracker, int serial, boolean personal);
-  int photoPolicy(Principal actor, String tracker, Integer days);
+  PhotoPolicy photoPolicy(Principal actor, String tracker, PhotoPolicy policy);
   Map<String,Integer> save(Principal request, String tracker, Activity input, PhotoSource photo, boolean personal, UUID operationId);
 }

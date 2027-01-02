@@ -71,16 +71,14 @@ class FieldTrackerController {
     return trackerService.history((Principal)request.getAttribute("principal"), tracker, serial, personal(request));
   }
 
-  record Policy(int days) {}
-
   @GetMapping("/photo-policy")
-  Policy policy(HttpServletRequest request, @PathVariable String tracker) {
-    return new Policy(trackerService.photoPolicy((Principal)request.getAttribute("principal"),tracker,null));
+  PhotoPolicy policy(HttpServletRequest request, @PathVariable String tracker) {
+    return trackerService.photoPolicy((Principal)request.getAttribute("principal"),tracker,null);
   }
 
   @PutMapping("/photo-policy")
-  Policy policy(HttpServletRequest request, @PathVariable String tracker, @RequestBody Policy policy) {
-    return new Policy(trackerService.photoPolicy((Principal)request.getAttribute("principal"),tracker,policy.days()));
+  PhotoPolicy policy(HttpServletRequest request, @PathVariable String tracker, @RequestBody PhotoPolicy policy) {
+    return trackerService.photoPolicy((Principal)request.getAttribute("principal"),tracker,policy);
   }
 
   @PostMapping(consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
