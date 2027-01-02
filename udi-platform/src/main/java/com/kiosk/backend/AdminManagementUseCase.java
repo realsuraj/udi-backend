@@ -4,7 +4,7 @@ import java.util.*;
 
 interface AdminManagementUseCase {
   record CreateAdmin(String login,String name,String password,String role) {}
-  record FieldRequest(String name, String login, String role, String password, String confirmPassword) {}
+  record FieldRequest(String name, String login, String email, String role, String password, String confirmPassword) {}
   Map<String,String> requestFieldAccount(FieldRequest input);
   Map<String,Object> fieldRequests(Principal actor);
   void fieldPolicy(Principal actor, boolean enabled);

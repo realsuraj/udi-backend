@@ -40,6 +40,7 @@ class FieldTrackerTest {
     db.execute("ALTER SCHEMA field_ops RENAME TO tnv_trackers");
     new ResourceDatabasePopulator(new ClassPathResource("db/migration/V67__cascade_brand_master_renames.sql")).execute(source);
     new ResourceDatabasePopulator(new ClassPathResource("db/migration/V68__tnv_account_requests.sql")).execute(source);
+    new ResourceDatabasePopulator(new ClassPathResource("db/migration/V70__tnv_account_request_email.sql")).execute(source);
     new ResourceDatabasePopulator(new ClassPathResource("db/migration/V69__tracker_upload_receipts.sql")).execute(source);
     prepare(db);
   }
@@ -148,8 +149,10 @@ class FieldTrackerTest {
   @Test void fieldRegistration() throws Exception {
     String submit="/api/v1/auth/tnv-account-requests", queue="/api/v1/admin/tnv-account-requests";
     String body="""
-        {"name":"Test User","login":"candidate","role":"ASM","password":"test-password","confirmPassword":"test-password"}
+        {"name":"Test User","login":"candidate","email":" test@example.com ","role":"ASM","password":"test-password","confirmPassword":"test-password"}
         """;
+    mvc.perform(post(submit).contentType("application/json").content(body.replace("test@example.com","bad"))).andExpect(status().isBadRequest());
+    mvc.perform(post(submit).contentType("application/json").content(body.replace("\"email\":\" test@example.com \",",""))).andExpect(status().isBadRequest());
     mvc.perform(post(submit).contentType("application/json").content(body.replace("ASM","ADMIN"))).andExpect(status().isBadRequest());
     mvc.perform(post(submit).contentType("application/json").content(body.replaceFirst("test-password","wrong-password"))).andExpect(status().isBadRequest());
     mvc.perform(post(submit).contentType("application/json").content(body)).andExpect(jsonPath("$.status").value("PENDING"));
@@ -159,6 +162,7 @@ class FieldTrackerTest {
     mvc.perform(get(queue).header("Authorization",ho)).andExpect(status().isForbidden());
     var response=mvc.perform(get(queue).header("Authorization",owner)).andExpect(status().isOk())
         .andExpect(jsonPath("$.autoApprove").value(false)).andExpect(jsonPath("$.requests[0].password_hash").doesNotExist())
+        .andExpect(jsonPath("$.requests[0].email").value("test@example.com"))
         .andReturn().getResponse().getContentAsString();
     String id=new com.fasterxml.jackson.databind.ObjectMapper().readTree(response).at("/requests/0/id").asText();
     String action=queue+"/"+id+"/approve";
