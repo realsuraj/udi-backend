@@ -12,22 +12,38 @@ class JdbcTrackerRepository implements TrackerRepository {
 
   @Override
   public List<Map<String,Object>> activities(String tracker, int year, Scope scope, Principal actor) {
-    return db.queryForList("""
-        SELECT a.serial_no AS serial,a.revision,a.asm_id AS "asmId",COALESCE(u.display_name,a.asm_name) AS "asmName",
-               a.city,a.zone,a.channel,a.start_date AS "start",a.end_date AS "end",a.status,a.purpose,a.brand,
-               a.store_name AS store,a.display_type AS "displayType",a.outlet_location AS location,
-               a.allocated_by_name AS "allocatedBy",a.photo IS NOT NULL AS "hasPhoto",
-               a.store_manager_id AS "storeManagerId"
-        FROM tnv_trackers.activities a LEFT JOIN app_users u ON u.id=a.asm_id
-        WHERE a.tracker=? AND a.deleted_at IS NULL AND a.start_date<=? AND a.end_date>=? AND (? OR a.asm_id=? OR a.store_manager_id=?)
+    boolean visit = tracker.equals("travel");
+    String fields = visit ? "a.purpose, false AS \"hasPhoto\"" : """
+        a.channel,a.brand,a.store_name AS store,a.display_type AS "displayType",
+        a.outlet_location AS location,a.allocated_by_name AS "allocatedBy",
+        EXISTS(SELECT 1 FROM tnv_trackers.store_photo_history p WHERE p.display_serial=a.serial_no
+          AND p.archived_at IS NULL AND p.uploaded_at>?) AS "hasPhoto",
+        (SELECT MAX(p.uploaded_at) FROM tnv_trackers.store_photo_history p WHERE p.display_serial=a.serial_no
+          AND p.archived_at IS NULL) AS "photoUploadedAt"
+        """;
+    var args = new ArrayList<Object>();
+    int days = visit ? 0 : expiryDays();
+    if (!visit) args.add(cutoff(days));
+    Collections.addAll(args,LocalDate.of(year,12,31),LocalDate.of(year,1,1),scope == Scope.ALL,actor.id(),scope.managerId(actor));
+    var rows = db.queryForList("""
+        SELECT a.serial_no AS serial,a.revision,a.user_id AS "userId",COALESCE(u.display_name,a.user_name) AS "userName",
+               a.city,a.zone,a.start_date AS "start",a.end_date AS "end",a.status,a.store_manager_id AS "storeManagerId",%s
+        FROM %s a LEFT JOIN app_users u ON u.id=a.user_id
+        WHERE a.deleted_at IS NULL AND a.start_date<=? AND a.end_date>=? AND (? OR a.user_id=? OR a.store_manager_id=?)
         ORDER BY a.start_date,a.serial_no
-        """,tracker,LocalDate.of(year,12,31),LocalDate.of(year,1,1),scope == Scope.ALL,actor.id(),scope.managerId(actor));
+        """.formatted(fields,table(tracker)),args.toArray());
+    if (!visit) for (var row : rows) row.put("photoExpiryDays",days);
+    return rows;
+  }
+
+  private String table(String tracker) {
+    return tracker.equals("travel") ? "tnv_trackers.visits" : "tnv_trackers.store_visibility";
   }
 
   @Override
   public List<Map<String,Object>> people(boolean allEmployees, Principal actor) {
     return db.queryForList("""
-        SELECT id,display_name AS name,login FROM app_users WHERE role='ASM' AND (? OR id=?) ORDER BY display_name,id
+        SELECT id,display_name AS name,login FROM app_users WHERE role IN ('ASM','HO','BRAND_MANAGER') AND (? OR id=?) ORDER BY display_name,id
         """,allEmployees,actor.id());
   }
 
@@ -92,23 +108,89 @@ class JdbcTrackerRepository implements TrackerRepository {
   @Override
   public int delete(Principal actor, String tracker, int serial, int revision, Scope scope) {
     return db.update("""
-        UPDATE tnv_trackers.activities SET deleted_at=CURRENT_TIMESTAMP,deleted_by=?,revision=revision+1
-        WHERE tracker=? AND serial_no=? AND revision=? AND deleted_at IS NULL
-          AND (? OR asm_id=? OR store_manager_id=?)
-        """,actor.id(),tracker,serial,revision,scope == Scope.ALL,actor.id(),scope.managerId(actor));
+        UPDATE %s SET deleted_at=CURRENT_TIMESTAMP,deleted_by=?,revision=revision+1
+        WHERE serial_no=? AND revision=? AND deleted_at IS NULL
+          AND (? OR user_id=? OR store_manager_id=?)
+        """.formatted(table(tracker)),actor.id(),serial,revision,scope == Scope.ALL,actor.id(),scope.managerId(actor));
   }
 
   @Override
-  public List<byte[]> photo(String tracker, int serial, Scope scope, Principal actor) {
+  public int expiryDays() {
+    return db.queryForObject("SELECT expiry_days FROM tnv_trackers.photo_policy WHERE id=1",Integer.class);
+  }
+
+  private java.sql.Timestamp cutoff(int days) {
+    return java.sql.Timestamp.from(java.time.Instant.now().minus(days,java.time.temporal.ChronoUnit.DAYS));
+  }
+
+  @Override
+  public void changeExpiry(int days) {
+    int old = db.queryForObject("SELECT expiry_days FROM tnv_trackers.photo_policy WHERE id=1 FOR UPDATE",Integer.class);
+    // Extending a policy must never reactivate photos which already expired.
+    db.update("""
+        UPDATE tnv_trackers.store_photo_history SET archived_at=CURRENT_TIMESTAMP
+        WHERE archived_at IS NULL AND uploaded_at<=?
+        """,cutoff(Math.min(old,days)));
+    db.update("UPDATE tnv_trackers.photo_policy SET expiry_days=? WHERE id=1",days);
+  }
+
+  private static final String STORE_PHOTOS = """
+      FROM tnv_trackers.store_visibility a
+      JOIN tnv_trackers.store_photo_history p ON p.store_name=a.store_name AND p.city=a.city
+      JOIN tnv_trackers.store_visibility origin ON origin.serial_no=p.display_serial
+      WHERE a.serial_no=? AND a.deleted_at IS NULL AND (? OR a.user_id=? OR a.store_manager_id=?)
+        AND (? OR (origin.deleted_at IS NULL AND (origin.user_id=? OR origin.store_manager_id=?)))
+      """;
+
+  @Override
+  public List<byte[]> photo(int serial, String id, Scope scope, Principal actor) {
+    boolean all = scope == Scope.ALL;
+    var args = new ArrayList<Object>();
+    Collections.addAll(args,serial,all,actor.id(),scope.managerId(actor),all,actor.id(),scope.managerId(actor));
+    String filter;
+    if (id == null) {
+      filter = " AND p.display_serial=a.serial_no AND p.archived_at IS NULL AND p.uploaded_at>? ORDER BY p.position_no LIMIT 1";
+      args.add(cutoff(expiryDays()));
+    } else {
+      filter = " AND p.id=?";
+      args.add(id);
+    }
+    return db.queryForList("SELECT p.photo " + STORE_PHOTOS + filter,byte[].class,args.toArray());
+  }
+
+  @Override
+  public List<Map<String,Object>> history(int serial, Scope scope, Principal actor) {
+    boolean all = scope == Scope.ALL;
     return db.queryForList("""
-        SELECT photo FROM tnv_trackers.activities WHERE tracker=? AND serial_no=?
-          AND deleted_at IS NULL AND photo IS NOT NULL AND (? OR asm_id=? OR store_manager_id=?)
-        """,byte[].class,tracker,serial,scope == Scope.ALL,actor.id(),scope.managerId(actor));
+        SELECT p.id,p.display_serial AS "displaySerial",p.uploaded_at AS "uploadedAt",
+          p.archived_at IS NULL AND p.uploaded_at>? AND p.display_serial=a.serial_no AS "current"
+        """ + STORE_PHOTOS + " ORDER BY p.uploaded_at DESC,p.position_no",
+        cutoff(expiryDays()),serial,all,actor.id(),scope.managerId(actor),all,actor.id(),scope.managerId(actor));
   }
 
   @Override
-  public List<String> asmNames(String asmId) {
-    return db.queryForList("SELECT display_name FROM app_users WHERE id=? AND role IN ('ASM','HO','BRAND_MANAGER')",String.class,asmId);
+  public void savePhotos(int serial, String store, String city, Principal actor, List<byte[]> photos) {
+    if (photos.isEmpty()) {
+      int count = db.queryForObject("""
+          SELECT COUNT(*) FROM tnv_trackers.store_photo_history
+          WHERE display_serial=? AND store_name=? AND city=? AND archived_at IS NULL AND uploaded_at>?
+          """,Integer.class,serial,store,city,cutoff(expiryDays()));
+      if (count == 0) throw new org.springframework.web.server.ResponseStatusException(
+          org.springframework.http.HttpStatus.BAD_REQUEST,"Add at least one new store photo.");
+      return;
+    }
+    db.update("UPDATE tnv_trackers.store_photo_history SET archived_at=CURRENT_TIMESTAMP WHERE display_serial=? AND archived_at IS NULL",serial);
+    for (int i=0;i<photos.size();i++) {
+      db.update("""
+          INSERT INTO tnv_trackers.store_photo_history(id,display_serial,store_name,city,uploaded_by,position_no,photo)
+          VALUES(?,?,?,?,?,?,?)
+          """,UUID.randomUUID().toString(),serial,store,city,actor.id(),i,photos.get(i));
+    }
+  }
+
+  @Override
+  public List<String> userNames(String userId) {
+    return db.queryForList("SELECT display_name FROM app_users WHERE id=? AND role IN ('ASM','HO','BRAND_MANAGER')",String.class,userId);
   }
 
   @Override
@@ -160,25 +242,37 @@ class JdbcTrackerRepository implements TrackerRepository {
 
   @Override
   public void insert(ActivityWrite data) {
-    db.update("""
-          INSERT INTO tnv_trackers.activities(tracker,serial_no,asm_id,asm_name,city,start_date,end_date,status,
-            purpose,brand,store_name,display_type,outlet_location,allocated_by_name,photo,updated_by,store_manager_id,channel,zone)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-          """,data.tracker(),data.serial(),data.asmId(),data.name(),data.city(),data.input().start(),data.input().end(),data.input().status(),data.purpose(),data.brand(),data.store(),data.display(),data.location(),
-          data.travel() ? null : Objects.toString(data.allocatedBy(),data.actor().name()),data.jpeg(),data.actor().id(),
-          AccessRoles.BRAND_MANAGER.equals(data.actor().role()) ? data.actor().id() : null,data.channel(),data.zone());
+    var args = new ArrayList<Object>();
+    Collections.addAll(args,data.serial(),data.userId(),data.userName(),data.city(),data.input().start(),data.input().end(),
+        data.input().status(),data.actor().id(),AccessRoles.BRAND_MANAGER.equals(data.actor().role()) ? data.actor().id() : null,data.zone());
+    String columns;
+    if (data.travel()) {
+      columns = "purpose) VALUES(?,?,?,?,?,?,?,?,?,?,?)";
+      args.add(data.purpose());
+    } else {
+      columns = "brand,store_name,display_type,outlet_location,allocated_by_name,channel) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+      Collections.addAll(args,data.brand(),data.store(),data.display(),data.location(),Objects.toString(data.allocatedBy(),data.actor().name()),data.channel());
+    }
+    db.update("INSERT INTO "+table(data.tracker())+"(serial_no,user_id,user_name,city,start_date,end_date,status,updated_by,store_manager_id,zone,"+columns,args.toArray());
   }
 
   @Override
   public int update(ActivityWrite data) {
+    var args = new ArrayList<Object>();
+    Collections.addAll(args,data.userId(),data.userName(),data.city(),data.input().start(),data.input().end(),data.input().status());
+    String fields;
+    if (data.travel()) {
+      fields = "purpose=?";
+      args.add(data.purpose());
+    } else {
+      fields = "brand=?,store_name=?,display_type=?,outlet_location=COALESCE(?,outlet_location),allocated_by_name=COALESCE(?,allocated_by_name),channel=COALESCE(?,channel)";
+      Collections.addAll(args,data.brand(),data.store(),data.display(),data.location(),data.allocatedBy(),data.channel());
+    }
+    Collections.addAll(args,data.actor().id(),data.zone(),data.serial(),data.input().revision(),data.scope()==Scope.ALL,data.actor().id(),data.scope().managerId(data.actor()));
     return db.update("""
-          UPDATE tnv_trackers.activities SET asm_id=?,asm_name=?,city=?,start_date=?,end_date=?,status=?,purpose=?,
-            brand=?,store_name=?,display_type=?,outlet_location=COALESCE(?,outlet_location),
-            allocated_by_name=COALESCE(?,allocated_by_name),photo=CASE WHEN ? THEN ? ELSE photo END,
-            updated_by=?,updated_at=CURRENT_TIMESTAMP,revision=revision+1,
-            channel=COALESCE(?,channel),zone=COALESCE(?,zone)
-          WHERE tracker=? AND serial_no=? AND revision=? AND deleted_at IS NULL AND (? OR asm_id=? OR store_manager_id=?)
-          """,data.asmId(),data.name(),data.city(),data.input().start(),data.input().end(),data.input().status(),data.purpose(),data.brand(),data.store(),data.display(),data.location(),data.allocatedBy(),
-          data.jpeg()!=null || data.input().removePhoto(),data.jpeg(),data.actor().id(),data.channel(),data.zone(),data.tracker(),data.serial(),data.input().revision(),data.scope() == Scope.ALL,data.actor().id(),data.scope().managerId(data.actor()));
+        UPDATE %s SET user_id=?,user_name=?,city=?,start_date=?,end_date=?,status=?,%s,
+          updated_by=?,updated_at=CURRENT_TIMESTAMP,revision=revision+1,zone=COALESCE(?,zone)
+        WHERE serial_no=? AND revision=? AND deleted_at IS NULL AND (? OR user_id=? OR store_manager_id=?)
+        """.formatted(table(data.tracker()),fields),args.toArray());
   }
 }

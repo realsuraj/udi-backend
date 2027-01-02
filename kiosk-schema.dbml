@@ -721,34 +721,66 @@ Table tnv_trackers.stores {
   }
 }
 
-Ref: tnv_trackers.activities.(store_name, city) > tnv_trackers.stores.(name, city)
-
-Table tnv_trackers.activities {
-  store_manager_id varchar(36)
-  tracker varchar(12) [not null, ref: > tnv_trackers.counters.tracker]
-  serial_no integer [not null]
-  asm_id varchar(36) [ref: > app_users.id]
-  asm_name varchar(160) [not null]
+Table tnv_trackers.visits {
+  serial_no integer [pk]
+  user_id varchar(36) [ref: > app_users.id]
+  user_name varchar(160) [not null]
   city varchar(120) [not null]
   start_date date [not null]
   end_date date [not null]
   status varchar(20) [not null]
-  purpose varchar(500)
-  brand varchar(120) [ref: > tnv_trackers.brands.name]
-  store_name varchar(160)
-  display_type varchar(80)
-  photo bytea
   revision integer [not null, default: 1]
   updated_by varchar(36) [not null]
   updated_at timestamptz [not null]
   deleted_at timestamptz
   deleted_by varchar(36)
-  indexes {
-    (tracker, serial_no) [pk]
-    (tracker, end_date, start_date)
-    (asm_id, tracker, end_date)
-  }
+  store_manager_id varchar(36)
+  zone varchar(16)
+  purpose varchar(500) [not null]
 }
+
+Table tnv_trackers.store_visibility {
+  serial_no integer [pk]
+  user_id varchar(36) [ref: > app_users.id]
+  user_name varchar(160) [not null]
+  city varchar(120) [not null]
+  start_date date [not null]
+  end_date date [not null]
+  status varchar(20) [not null]
+  revision integer [not null, default: 1]
+  updated_by varchar(36) [not null]
+  updated_at timestamptz [not null]
+  deleted_at timestamptz
+  deleted_by varchar(36)
+  store_manager_id varchar(36)
+  zone varchar(16)
+  brand varchar(120) [not null, ref: > tnv_trackers.brands.name]
+  store_name varchar(160) [not null]
+  display_type varchar(80) [not null]
+  outlet_location varchar(240)
+  allocated_by_name varchar(160)
+  channel varchar(4)
+}
+
+Table tnv_trackers.store_photo_history {
+  id varchar(36) [pk]
+  display_serial integer [not null, ref: > tnv_trackers.store_visibility.serial_no]
+  store_name varchar(160) [not null]
+  city varchar(120) [not null]
+  uploaded_by varchar(36) [not null]
+  uploaded_at timestamptz [not null]
+  archived_at timestamptz
+  position_no integer [not null, default: 0]
+  photo bytea [not null]
+}
+
+Table tnv_trackers.photo_policy {
+  id integer [pk]
+  expiry_days integer [not null]
+}
+
+Ref: tnv_trackers.store_visibility.(store_name, city) > tnv_trackers.stores.(name, city)
+Ref: tnv_trackers.store_photo_history.(store_name, city) > tnv_trackers.stores.(name, city)
 
 Table finance.finance_imports {
   id uuid [pk]

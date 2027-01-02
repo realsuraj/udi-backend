@@ -42,12 +42,17 @@ class FieldTrackerTest {
     new ResourceDatabasePopulator(new ClassPathResource("db/migration/V68__tnv_account_requests.sql")).execute(source);
     new ResourceDatabasePopulator(new ClassPathResource("db/migration/V70__tnv_account_request_email.sql")).execute(source);
     new ResourceDatabasePopulator(new ClassPathResource("db/migration/V69__tracker_upload_receipts.sql")).execute(source);
+    var split=new ClassPathResource("db/migration/V71__split_tracker_and_photo_history.sql")
+        .getContentAsString(java.nio.charset.StandardCharsets.UTF_8).replace("REFERENCES app_users","REFERENCES public.app_users");
+    new ResourceDatabasePopulator(new org.springframework.core.io.ByteArrayResource(split.getBytes())).execute(source);
     prepare(db);
   }
 
   private TokenService sessions;
+  private JdbcTemplate database;
 
   private void prepare(JdbcTemplate db) {
+    database=db;
     var encoder=new BCryptPasswordEncoder(4);
     var tokens=new TokenService("tracker-tests-stable-signing-key-32-characters",db,encoder);
     sessions=tokens;
@@ -112,6 +117,7 @@ class FieldTrackerTest {
       }
       Assertions.assertEquals("Prior",db.queryForObject("SELECT name FROM tnv_trackers.brands",String.class));
       Assertions.assertEquals("Original",db.queryForObject("SELECT name FROM tnv_trackers.stores",String.class));
+      Assertions.assertEquals("Historical",db.queryForObject("SELECT user_name FROM tnv_trackers.store_visibility WHERE serial_no=99",String.class));
       prepare(db);
       scopedRecordsOverlapBothYearsAndRejectStaleChanges();
       storePhotosAreProtectedAndRemainOnEdit();
@@ -124,9 +130,9 @@ class FieldTrackerTest {
 
   @Test void brandManagerCanReadBothTrackersButCannotEditTravelOrAccessOtherModules() throws Exception {
     mvc.perform(get(path+"visibility").param("year","2026").header("Authorization",brandManager))
-      .andExpect(status().isOk()).andExpect(jsonPath("$.people.length()").value(2));
+      .andExpect(status().isOk()).andExpect(jsonPath("$.people.length()").value(4));
     mvc.perform(get(path+"travel").param("year","2026").header("Authorization",brandManager))
-      .andExpect(status().isOk()).andExpect(jsonPath("$.people.length()").value(2));
+      .andExpect(status().isOk()).andExpect(jsonPath("$.people.length()").value(4));
     mvc.perform(multipart(path+"travel").file(data(travel)).header("Authorization",brandManager))
       .andExpect(status().isForbidden());
     mvc.perform(get("/api/v1/promoter/profile").header("Authorization",brandManager))
@@ -220,10 +226,11 @@ class FieldTrackerTest {
     mvc.perform(multipart(url).file(data(edit)).header("Authorization",ho)).andExpect(status().isConflict());
     mvc.perform(delete(path+"travel/1?mobile=true&revision=1").header("Authorization",ho)).andExpect(status().isConflict());
     mvc.perform(multipart(url).file(data(edit)).header("Authorization",brandManager)).andExpect(status().isOk());
-    String hoEdit=travel.replace("{","{\"serial\":2,\"revision\":1,\"asmId\":\"ho\",").replace("Planned","Completed");
+    String hoEdit=travel.replace("{","{\"serial\":2,\"revision\":1,\"userId\":\"ho\",").replace("Planned","Completed");
     mvc.perform(multipart(path+"travel").file(data(hoEdit)).header("Authorization",admin)).andExpect(status().isOk());
     mvc.perform(get(path+"travel?year=2026").header("Authorization",admin))
         .andExpect(status().isOk()).andExpect(jsonPath("$.rows[1].asmId").value("ho"))
+        .andExpect(jsonPath("$.rows[1].userId").value("ho")).andExpect(jsonPath("$.rows[1].userName").value("ho"))
         .andExpect(jsonPath("$.rows[1].status").value("Completed"));
   }
 
@@ -243,7 +250,7 @@ class FieldTrackerTest {
       .andExpect(status().isOk()).andExpect(jsonPath("$.rows[0].asmName").value("one"))
       .andExpect(jsonPath("$.rows[0].canEdit").value(false))
       .andExpect(jsonPath("$.rows[0].canDelete").value(false))
-      .andExpect(jsonPath("$.people.length()").value(2));
+      .andExpect(jsonPath("$.people.length()").value(4));
     mvc.perform(get(url).param("year","2026").header("Authorization",finance)).andExpect(status().isForbidden());
     mvc.perform(get("/api/v1/admin/finance/dashboard").header("Authorization",asm)).andExpect(status().isForbidden());
     String edit=travel.replace("{","{\"serial\":1,\"revision\":1,").replace("Planned","Completed");
@@ -305,6 +312,7 @@ class FieldTrackerTest {
     mvc.perform(delete(url+"/masters").contentType("application/json").content(store.replace("Delhi, Delhi","Baga, Goa")).header("Authorization",owner)).andExpect(status().isOk());
     mvc.perform(multipart(url).file(data(row.replace("Delhi, Delhi","Baga, Goa"))).header("Authorization",asm)).andExpect(status().isBadRequest());
     ImageIO.write(new BufferedImage(10,10,BufferedImage.TYPE_INT_RGB),"png",image);
+    mvc.perform(multipart(url).file(data(row)).header("Authorization",admin)).andExpect(status().isBadRequest());
     mvc.perform(multipart(url).file(data(row)).file("photo",new byte[]{1,2}).header("Authorization",admin))
       .andExpect(status().isBadRequest());
     mvc.perform(multipart(url).file(data(row.replace("{","{\"zone\":\"NORTH04\",\"channel\":\"MT\",\"location\":\"South Extension\",\"allocatedBy\":\"Allocator\","))).file("photo",image.toByteArray()).header("Authorization",admin))
@@ -323,12 +331,33 @@ class FieldTrackerTest {
     mvc.perform(delete(url+"/2?revision=1").header("Authorization",owner)).andExpect(status().isNoContent());
     mvc.perform(get(url+"/2/photo").header("Authorization",owner)).andExpect(status().isNotFound());
     mvc.perform(multipart(url).file(data(row.replace("{","{\"serial\":1,\"revision\":2,\"removePhoto\":true,"))).header("Authorization",asm))
-      .andExpect(status().isOk());
-    mvc.perform(get(url+"/1/photo").header("Authorization",admin)).andExpect(status().isNotFound());
+      .andExpect(status().isBadRequest());
+    mvc.perform(multipart(url).file(data(row.replace("{","{\"serial\":1,\"revision\":2,"))).file(displayPhoto()).file(displayPhoto())
+        .header("Authorization",asm)).andExpect(status().isOk());
+    mvc.perform(get(url+"/1/photos").header("Authorization",asm)).andExpect(jsonPath("$.length()").value(3))
+        .andExpect(jsonPath("$[0].current").value(true)).andExpect(jsonPath("$[2].current").value(false));
+    mvc.perform(put(url+"/photo-policy").contentType("application/json").content("{\"days\":7}").header("Authorization",asm))
+        .andExpect(status().isForbidden());
+    database.update("UPDATE tnv_trackers.store_photo_history SET uploaded_at=? WHERE display_serial=1",
+        java.sql.Timestamp.from(java.time.Instant.now().minus(8,java.time.temporal.ChronoUnit.DAYS)));
+    mvc.perform(put(url+"/photo-policy").contentType("application/json").content("{\"days\":7}").header("Authorization",admin))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.days").value(7));
+    mvc.perform(get(url+"/1/photo").header("Authorization",asm)).andExpect(status().isNotFound());
+    var list=mvc.perform(get(url+"/1/photos").header("Authorization",asm)).andExpect(jsonPath("$[0].current").value(false))
+        .andReturn().getResponse().getContentAsString();
+    var imageId=new com.fasterxml.jackson.databind.ObjectMapper().readTree(list).get(0).get("id").asText();
+    mvc.perform(get(url+"/1/photo").param("id",imageId).header("Authorization",asm)).andExpect(status().isOk());
+    mvc.perform(get(url+"/1/photo").param("id",imageId).header("Authorization",other)).andExpect(status().isNotFound());
     mvc.perform(delete(url+"/1?revision=3").header("Authorization",other)).andExpect(status().isConflict());
     mvc.perform(delete(url+"/1?revision=2").header("Authorization",asm)).andExpect(status().isConflict());
     mvc.perform(delete(url+"/1?revision=3").header("Authorization",asm)).andExpect(status().isNoContent());
     mvc.perform(get(url).param("year","2026").header("Authorization",asm)).andExpect(jsonPath("$.rows").isEmpty());
+  }
+
+  private MockMultipartFile displayPhoto() throws Exception {
+    var out=new ByteArrayOutputStream();
+    ImageIO.write(new BufferedImage(10,10,BufferedImage.TYPE_INT_RGB),"png",out);
+    return new MockMultipartFile("photo",out.toByteArray());
   }
 
   @Test void typedOutletIsRegisteredAndReusedWithoutCaseDuplicates() throws Exception {
@@ -341,8 +370,8 @@ class FieldTrackerTest {
         {"asmId":"one","city":"New Township, Maharashtra","zone":"WEST01","zoneLinkedCity":true,"start":"2026-12-01","end":"2027-01-31",
         "brand":"Barilla","store":"New Outlet","displayType":"FSU","status":"Planned","createOutlet":true}
         """;
-    mvc.perform(multipart(url).file(data(row)).header("Authorization",asm)).andExpect(status().isOk());
-    mvc.perform(multipart(url).file(data(row.replace("New Outlet","new outlet"))).header("Authorization",asm)).andExpect(status().isOk());
+    mvc.perform(multipart(url).file(displayPhoto()).file(data(row)).header("Authorization",asm)).andExpect(status().isOk());
+    mvc.perform(multipart(url).file(displayPhoto()).file(data(row.replace("New Outlet","new outlet"))).header("Authorization",asm)).andExpect(status().isOk());
     mvc.perform(get(url).param("year","2027").header("Authorization",admin)).andExpect(status().isOk())
       .andExpect(jsonPath("$.masters.stores.length()").value(1))
       .andExpect(jsonPath("$.rows[0].city").value("New Township, Maharashtra"))
@@ -350,8 +379,8 @@ class FieldTrackerTest {
       .andExpect(jsonPath("$.rows[0].store").value("New Outlet"))
       .andExpect(jsonPath("$.rows[1].store").value("New Outlet"));
     String linked = row.replace("New Township, Maharashtra", "Mumbai");
-    mvc.perform(multipart(url).file(data(linked)).header("Authorization",asm)).andExpect(status().isOk());
-    mvc.perform(multipart(url).file(data(linked.replace("WEST01", "NORTH04"))).header("Authorization",asm))
+    mvc.perform(multipart(url).file(displayPhoto()).file(data(linked)).header("Authorization",asm)).andExpect(status().isOk());
+    mvc.perform(multipart(url).file(displayPhoto()).file(data(linked.replace("WEST01", "NORTH04"))).header("Authorization",asm))
       .andExpect(status().isBadRequest());
     mvc.perform(get(url).param("year","2027").header("Authorization",admin)).andExpect(status().isOk())
       .andExpect(jsonPath("$.rows[2].city").value("Mumbai, Maharashtra"));
@@ -369,7 +398,7 @@ class FieldTrackerTest {
         {"asmId":"one","city":"Delhi, Delhi","start":"2026-12-01","end":"2026-12-02","brand":"Old Brand",
         "store":"Rename Test Store","displayType":"FSU","status":"Planned"}
         """;
-    mvc.perform(multipart(url).file(data(row)).header("Authorization",admin)).andExpect(status().isOk());
+    mvc.perform(multipart(url).file(displayPhoto()).file(data(row)).header("Authorization",admin)).andExpect(status().isOk());
     mvc.perform(post(url+"/masters").contentType("application/json")
       .content("{\"type\":\"brand\",\"name\":\"Existing Brand\"}").header("Authorization",admin))
       .andExpect(status().isOk());

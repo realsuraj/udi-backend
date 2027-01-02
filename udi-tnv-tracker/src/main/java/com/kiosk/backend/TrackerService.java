@@ -36,8 +36,11 @@ class TrackerService implements TrackerUseCase {
     boolean assignedEditor = AccessRoles.ASM.equals(actor.role()) ||
         (AccessRoles.BRAND_MANAGER.equals(actor.role()) && "visibility".equals(tracker));
     for (var row : rows) {
+      // Existing mobile builds and web filters still consume the legacy keys.
+      row.put("asmId", row.get("userId"));
+      row.put("asmName", row.get("userName"));
       var storeManager = row.remove("storeManagerId");
-      boolean assigned = actor.id().equals(row.get("asmId")) || actor.id().equals(storeManager);
+      boolean assigned = actor.id().equals(row.get("userId")) || actor.id().equals(storeManager);
       row.put("canEdit", personal || manager || (assignedEditor && assigned));
       row.put("canDelete", personal || "SUPER_ADMIN".equals(actor.role()) || (assignedEditor && assigned));
     }
@@ -145,11 +148,32 @@ class TrackerService implements TrackerUseCase {
   }
 
   @Override
-  public byte[] photo(Principal request, String tracker, int serial, boolean personal) {
+  public byte[] photo(Principal request, String tracker, int serial, String id, boolean personal) {
     var actor = authorize(request,tracker);
-    var results = records.photo(tracker, serial, scope(personal, AccessRoles.canManageField(actor.role())), actor);
+    if (!tracker.equals("visibility")) throw invalid("Choose Store Visibility.");
+    var results = records.photo(serial, id, scope(personal, AccessRoles.canManageField(actor.role())), actor);
     if (results.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Photo unavailable.");
     return results.get(0);
+  }
+
+  @Override
+  public List<Map<String,Object>> history(Principal request, String tracker, int serial, boolean personal) {
+    var actor = authorize(request,tracker);
+    if (!tracker.equals("visibility")) throw invalid("Choose Store Visibility.");
+    return records.history(serial, scope(personal,AccessRoles.canManageField(actor.role())), actor);
+  }
+
+  @Override
+  @Transactional
+  public int photoPolicy(Principal request, String tracker, Integer days) {
+    var actor = authorize(request,tracker);
+    if (!tracker.equals("visibility") || !AccessRoles.isAdmin(actor.role()))
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Administrator access required.");
+    if (days != null) {
+      if (days < 1 || days > 3650) throw invalid("Choose 1 to 3650 days.");
+      records.changeExpiry(days);
+    }
+    return records.expiryDays();
   }
 
   @Transactional
@@ -169,18 +193,18 @@ class TrackerService implements TrackerUseCase {
     } catch (IllegalArgumentException invalidActivity) {
       throw invalid(invalidActivity.getMessage());
     }
-    var asmId = personal || AccessRoles.ASM.equals(actor.role()) ? actor.id() : input.asmId();
+    var userId = personal || AccessRoles.ASM.equals(actor.role()) ? actor.id() : input.userId();
     String name;
-    if (AccessRoles.BRAND_MANAGER.equals(actor.role()) && (asmId == null || asmId.isBlank()))
-      throw invalid("Choose an ASM account.");
+    if (AccessRoles.BRAND_MANAGER.equals(actor.role()) && (userId == null || userId.isBlank()))
+      throw invalid("Choose a TNV user.");
     if (personal) {
       name = actor.name();
-    } else if (asmId == null || asmId.isBlank()) {
-      asmId = null;
-      name = field(input.asmName(),160,"ASM name");
+    } else if (userId == null || userId.isBlank()) {
+      userId = null;
+      name = field(input.userName(),160,"user name");
     } else {
-      var people = records.asmNames(asmId);
-      if (people.isEmpty()) throw invalid("Choose an active ASM account.");
+      var people = records.userNames(userId);
+      if (people.isEmpty()) throw invalid("Choose an active TNV user.");
       name = people.get(0);
     }
     var city = field(input.city(),120,"city");
@@ -212,20 +236,23 @@ class TrackerService implements TrackerUseCase {
         throw invalid("Choose a store and its city from the master list.");
       }
     }
-    byte[] jpeg = null;
+    if (input.removePhoto()) throw invalid("Replace the display photos with a new set.");
+    List<byte[]> photos = List.of();
     if (photo != null) {
       if (travel) throw invalid("Photos are only available for store visibility.");
-      jpeg = photo.read();
+      photos = photo.read();
     }
+    if (!travel && input.serial()==null && photos.isEmpty()) throw invalid("Add at least one store photo.");
     var serial = input.serial();
     if (serial == null) {
       records.increment(tracker);
       serial = records.serial(tracker);
-      records.insert(new ActivityWrite(tracker, serial, asmId, name, city, input, purpose, brand, store, display, location, allocatedBy, jpeg, actor, channel, zone, scope(personal, admin), travel));
+      records.insert(new ActivityWrite(tracker, serial, userId, name, city, input, purpose, brand, store, display, location, allocatedBy, actor, channel, zone, scope(personal, admin), travel));
     } else {
-      int changed = records.update(new ActivityWrite(tracker, serial, asmId, name, city, input, purpose, brand, store, display, location, allocatedBy, jpeg, actor, channel, zone, scope(personal, admin), travel));
+      int changed = records.update(new ActivityWrite(tracker, serial, userId, name, city, input, purpose, brand, store, display, location, allocatedBy, actor, channel, zone, scope(personal, admin), travel));
       if (changed != 1) throw new ResponseStatusException(HttpStatus.CONFLICT,"Activity changed or unavailable. Refresh and try again.");
     }
+    if (!travel) records.savePhotos(serial,store,city,actor,photos);
     if (operationId != null) records.acknowledge(actor.id(),tracker,operationId,serial);
     return Map.of("serial",serial);
   }
