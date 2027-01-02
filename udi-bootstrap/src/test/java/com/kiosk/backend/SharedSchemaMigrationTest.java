@@ -26,7 +26,11 @@ class SharedSchemaMigrationTest {
       var current = new JdbcTemplate(source);
       assertEquals("Owner", current.queryForObject("SELECT display_name FROM public.app_users WHERE id='owner'", String.class));
       assertEquals(1, current.queryForObject("SELECT count(*) FROM public.super_admins", Integer.class));
-      assertEquals("69", current.queryForObject("SELECT version FROM public.flyway_schema_history WHERE success AND version IS NOT NULL ORDER BY installed_rank DESC LIMIT 1", String.class));
+      assertEquals(0, flyway.info().pending().length, "All migrations should be applied after relocation");
+      assertEquals(1, current.queryForObject("""
+          SELECT count(*) FROM information_schema.columns
+          WHERE table_schema='tnv_trackers' AND table_name='account_requests' AND column_name='email'
+          """, Integer.class));
       assertEquals(1, current.queryForObject("SELECT count(*) FROM public.notification_settings", Integer.class));
       assertEquals(0, current.queryForObject("SELECT count(*) FROM pg_namespace WHERE nspname='kiosk_management'", Integer.class));
       assertEquals(0, current.queryForObject("SELECT count(*) FROM information_schema.tables WHERE table_schema='pick_and_mix' AND table_name='notification_settings'", Integer.class));
